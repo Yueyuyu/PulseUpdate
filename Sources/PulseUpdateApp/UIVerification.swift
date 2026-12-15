@@ -2,6 +2,11 @@ import AppKit
 import SwiftUI
 import UpdateRadarCore
 
+// Keep the requested test viewport even when the runner's visible screen is shorter.
+final class VerificationWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+}
+
 extension WindowController {
     func test() async {
         do {
@@ -35,9 +40,13 @@ extension WindowController {
                 window.setFrame(NSRect(x: 0, y: 0, width: width, height: height), display: true)
                 window.center()
                 try await Task.sleep(for: .milliseconds(300))
-                guard let v = window.contentView, v.bounds.size == CGSize(width: width, height: height),
-                    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)
-                else { throw Problem("Window measurement") }
+                guard let v = window.contentView else { throw Problem("\(name): missing content view") }
+                guard v.bounds.size == CGSize(width: width, height: height) else {
+                    throw Problem("\(name): expected \(width)x\(height), measured \(v.bounds.size)")
+                }
+                guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else {
+                    throw Problem("\(name): cannot capture \(v.bounds.size)")
+                }
                 v.cacheDisplay(in: v.bounds, to: rep)
                 guard let png = rep.representation(using: .png, properties: [:]), png.count > 7000 else {
                     throw Problem("Empty render")

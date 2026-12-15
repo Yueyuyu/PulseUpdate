@@ -59,10 +59,13 @@ import UpdateRadarCore
             event?.eventID == AEEventID(kAEOpenApplication)
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
                 == DescType(keyAELaunchedAsLogInItem)
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1056, height: 734),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
-            defer: false)
+        let selfTest = m.testing && CommandLine.arguments.contains("--self-test")
+        let frame = NSRect(x: 0, y: 0, width: 1056, height: 734)
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window =
+            selfTest
+            ? VerificationWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
+            : NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
         let host = NSHostingView(rootView: Dashboard().environmentObject(m).ignoresSafeArea())
         host.sizingOptions = []
         window.contentView = host
@@ -109,7 +112,7 @@ import UpdateRadarCore
         m.refresh(online: false)
         Task {
             await m.scanTask?.value
-            if m.testing && CommandLine.arguments.contains("--self-test") {
+            if selfTest {
                 await test()
             } else if !m.testing {
                 tick()
