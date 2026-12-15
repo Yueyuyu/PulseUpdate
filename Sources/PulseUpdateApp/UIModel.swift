@@ -1,0 +1,374 @@
+import AppKit
+import ServiceManagement
+import SwiftUI
+import UpdateRadarCore
+import UserNotifications
+
+enum Page: String, CaseIterable {
+    case overview, stars, all, tasks, timeline, sources, settings
+    var symbol: String {
+        switch self {
+        case .overview: "arrow.down.circle"
+        case .stars: "star"
+        case .all: "square.grid.2x2"
+        case .tasks: "checklist"
+        case .timeline: "clock.arrow.circlepath"
+        case .sources: "antenna.radiowaves.left.and.right"
+        case .settings: "gearshape"
+        }
+    }
+}
+@MainActor final class Desk: ObservableObject {
+    let home: Home
+    @Published var config = Settings()
+    @Published var apps = [Finding]()
+    @Published var history = [Event]()
+    @Published var icons = [String: NSImage]()
+    @Published var page = Page.overview
+    @Published var selected: String?
+    @Published var query = ""
+    @Published var filter = 0
+    @Published var step = 0
+    @Published var tab = 0
+    @Published var busy = false
+    @Published var toast = ""
+    @Published var alert = ""
+    @Published var ready = false
+    @Published var subscription = ""
+    @Published var repo = ""
+    @Published var note = ""
+    @Published var summary = ""
+    @Published var summarizing = false
+    @Published var vault = [Backup]()
+    @Published var queue = [Finding]()
+    @Published var active: String?
+    @Published var stageProgress = 0.0
+    @Published var outcomes = [String: String]()
+    @Published var paused = Set<String>()
+    @Published var installing = false
+    var download: Task<Void, Never>?
+    var rulesChecked: Date?
+    @Published var lastCheck: Date?
+    @Published var configError = false
+    var changed: (() -> Void)?
+    var savesPending = 0
+    var save: Task<Void, Never>?
+    var scanTask: Task<Void, Never>?
+    var testing = false
+    var night: Bool {
+        config.appearance == "dark"
+            || config.appearance == "system"
+                && NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+    var ink: Ink { Ink(dark: night) }
+    var zh: Bool {
+        config.language == "zh"
+            || (config.language == "system" && (Locale.preferredLanguages.first ?? "").hasPrefix("zh"))
+    }
+    func t(_ cn: String, _ en: String) -> String { zh ? cn : en }
+    var updates: [Finding] {
+        apps.filter { f in
+            let p = config.policy(f.id)
+            return !p.paused && !p.locked && !f.outdated && p.skip != f.release?.key
+                && [.available, .published].contains(f.status)
+        }.sorted { config.policy($0.id).star && !config.policy($1.id).star }
+    }
+    var stars: [Finding] { apps.filter { config.policy($0.id).star } }
+    var issues: [Finding] {
+        apps.filter {
+            $0.outdated || [.failed, .conflict, .withdrawn, .unknown].contains($0.status)
+                || $0.sources.contains { !$0.detail.isEmpty }
+        }
+    }
+    var current: Finding? { apps.first { $0.id == selected } }
+    var shown: [Finding] {
+        let base: [Finding]
+        switch page {
+        case .overview:
+            base =
+                filter == 1
+                ? updates.filter { $0.canStage } : filter == 2 ? updates.filter { !$0.canStage } : updates
+        case .stars: base = stars + apps.filter { !$0.app.installed && !config.policy($0.id).star }
+        case .sources: base = filter == 0 ? issues : apps.filter { !$0.sources.isEmpty }
+        case .all:
+            base = apps.filter { f in
+                filter == 0 || (filter == 1 && f.status == .current)
+                    || (filter == 2 && [.failed, .unavailable, .unknown, .unchecked].contains(f.status))
+                    || (filter == 3 && [.held, .paused].contains(f.status))
+            }
+        default: base = []
+        }
+        return base.filter {
+            query.isEmpty || $0.app.name.localizedCaseInsensitiveContains(query)
+                || $0.app.bundle.localizedCaseInsensitiveContains(query)
+        }
+    }
+    init(home: Home = Home()) { self.home = home }
+    func title(_ p: Page) -> String {
+        switch p {
+        case .overview: t("更新概览", "Updates")
+        case .stars: t("星标订阅", "Watchlist")
+        case .all: t("全部应用", "Library")
+        case .tasks: t("更新任务", "Tasks")
+        case .timeline: t("版本历史", "History")
+        case .sources: t("来源管理", "Sources")
+        case .settings: t("设置", "Settings")
+        }
+    }
+    func label(_ s: Status) -> String {
+        switch s {
+        case .available: t("有新版本", "Update found")
+        case .unchecked: t("尚未检查", "Unchecked")
+        case .current: t("与来源一致", "Up to date")
+        case .newerLocal: t("本机版本较新", "Local is newer")
+        case .published: t("公开源已发布", "Published")
+        case .incompatible: t("版本不兼容", "Incompatible")
+        case .conflict: t("来源冲突", "Conflict")
+        case .withdrawn: t("来源版本回退", "Release changed")
+        case .paused: t("已暂停", "Paused")
+        case .held: t("已锁定或跳过", "On hold")
+        case .unknown: t("版本无法比较", "Not comparable")
+        case .unavailable: t("未启用检测", "No active feed")
+        case .failed: t("未能确认", "Check failed")
+        }
+    }
+    func status(_ f: Finding) -> String {
+        let p = config.policy(f.id)
+        if p.paused { return label(.paused) }
+        if p.locked || p.skip == f.release?.key { return label(.held) }
+        if f.outdated { return t("缓存已过期", "Outdated cache") }
+        return label(f.status)
+    }
+    func channel(_ a: App) -> String {
+        switch a.owner {
+        case .store: "App Store"
+        case .managed: t("由组织管理", "Managed")
+        case .helper: t("厂商组件", "Privileged helper")
+        case .vendor: t("厂商渠道", "Vendor")
+        case .independent: t("独立应用", "Direct")
+        case .brew: "Homebrew"
+        case .unknown: t("签名身份未知", "Unknown identity")
+        case .tool: t("开发工具", "Developer tool")
+        case .subscription: t("仅订阅", "Watch only")
+        }
+    }
+    func go(_ p: Page, _ id: String? = nil) {
+        selected = id
+        page = p
+        query = ""
+        note = ""
+        summary = ""
+        filter = 0
+        tab = 0
+    }
+    func message(_ text: String) {
+        toast = text
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if toast == text { toast = "" }
+        }
+    }
+    func fail(_ e: Error) { alert = e.localizedDescription }
+    func change(_ update: (inout Settings) -> Void) {
+        guard !configError else {
+            message(t("配置损坏，请先从备份导入", "Restore settings from a backup first"))
+            return
+        }
+        let old = config
+        update(&config)
+        let new = config
+        let home = home
+        let previous = save
+        savesPending += 1
+        save = Task {
+            defer { savesPending -= 1 }
+            await previous?.value
+            do {
+                _ = try await Task.detached {
+                    try home.edit { s in
+                        var result = new
+                        for (id, value) in s.policies where new.policies[id] == old.policies[id] {
+                            result.policies[id] = value
+                        }
+                        if new.watches == old.watches { result.watches = s.watches }
+                        s = result
+                    }
+                }.value
+                changed?()
+            } catch { fail(error) }
+        }
+    }
+    func set<T>(_ key: WritableKeyPath<Settings, T>) -> Binding<T> {
+        Binding(get: { self.config[keyPath: key] }, set: { v in self.change { $0[keyPath: key] = v } })
+    }
+    func policy<T>(_ id: String, _ key: WritableKeyPath<Policy, T>) -> Binding<T> {
+        Binding(
+            get: { self.config.policy(id)[keyPath: key] },
+            set: { v in self.change { $0.policies[id, default: Policy()][keyPath: key] = v } })
+    }
+    func star(_ id: String) { change { $0.policies[id, default: Policy()].star.toggle() } }
+    func refresh(online: Bool, due: Bool = false, only: String? = nil) {
+        guard !busy else { return }
+        busy = true
+        scanTask = Task {
+            defer {
+                busy = false
+                ready = true
+                changed?()
+            }
+            await save?.value
+            do {
+                if !ready {
+                    let h = home
+                    do { config = try await Task.detached { try h.settings() }.value } catch {
+                        configError = true
+                        go(.settings)
+                        tab = 3
+                        throw Problem(
+                            t(
+                                "无法读取配置，已保留原文件。请导入备份，或恢复默认配置。",
+                                "Settings could not be read. The original file was preserved. Restore a backup or reset settings."
+                            ))
+                    }
+                }
+                if online && only == nil && config.sync
+                    && Date().timeIntervalSince(rulesChecked ?? .distantPast) > 86400
+                {
+                    rulesChecked = Date()
+                    do { try await Rules.sync(home, config) } catch {
+                        message(t("扩展规则同步失败，保留可信版本", "Rule sync failed. Keeping trusted rules."))
+                    }
+                }
+                let rows = try await Radar.run(home: home, online: online, due: due, only: only)
+                if only == nil {
+                    apps = rows
+                } else {
+                    apps = apps.map { entry in rows.first { $0.id == entry.id } ?? entry }
+                }
+                history = try await Radar.history(home)
+                if active == nil && !installing { vault = try await Installer.backups(home) }
+                lastCheck = apps.compactMap(\.checked).max()
+                if !config.onboarded && !ready && !testing { step = 1 }
+                if online && !due { message(t("检查完成", "Check complete")) }
+                if online { await notify(rows) }
+                let remaining = apps.filter { icons[$0.id] == nil && $0.app.path.hasSuffix(".app") }
+                let data = await Task.detached { Self.icons(remaining) }.value
+                icons.merge(data.compactMapValues { NSImage(data: $0) }) { _, new in new }
+            } catch is CancellationError { message(t("已停止", "Stopped")) } catch { fail(error) }
+        }
+    }
+    nonisolated static func icons(_ rows: [Finding]) -> [String: Data] {
+        var result = [String: Data]()
+        for f in rows.prefix(300) {
+            let image = NSWorkspace.shared.icon(forFile: f.app.path)
+            var bounds = CGRect(x: 0, y: 0, width: 110, height: 110)
+            if let cg = image.cgImage(forProposedRect: &bounds, context: nil, hints: nil) {
+                result[f.id] = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+            }
+        }
+        return result
+    }
+    func open(_ f: Finding) {
+        guard !testing, f.app.owner != .managed, let link = URL(string: f.page), link.scheme == "https" else {
+            return
+        }
+        if !NSWorkspace.shared.open(link) { message(t("无法打开链接", "Unable to open link")) }
+    }
+    func watch(_ key: String) {
+        guard Catalog.validWatch(key) else {
+            message(t("请输入有效的 owner/repo", "Use owner/repo"))
+            return
+        }
+        let ids = apps.filter { $0.app.bundle == key }.map(\.id)
+        change { s in
+            if !s.watches.contains(key) { s.watches.append(key) }
+            for id in ids { s.policies[id, default: Policy()].star = true }
+        }
+        repo = ""
+        subscription = ""
+        refresh(online: false)
+    }
+    func login(_ value: Bool) {
+        guard !testing else { return }
+        Task {
+            do {
+                if value {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try await SMAppService.mainApp.unregister()
+                }
+                objectWillChange.send()
+                if SMAppService.mainApp.status == .requiresApproval {
+                    message(t("请在系统设置中批准", "Approve in System Settings"))
+                }
+            } catch { fail(error) }
+        }
+    }
+    func permissions(_ enable: Bool) {
+        if !enable {
+            change { $0.notifications = false }
+            return
+        }
+        guard !testing, Bundle.main.bundleIdentifier != nil else { return }
+        Task {
+            do {
+                let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [
+                    .alert, .sound,
+                ])
+                change { $0.notifications = granted }
+                if !granted { message(t("请在系统设置中开启通知", "Enable notifications in System Settings")) }
+            } catch { fail(error) }
+        }
+    }
+    func notify(_ rows: [Finding]) async {
+        guard !testing, config.notifications || config.webhook else { return }
+        var digestRows = [(String, Finding)]()
+        for f in rows {
+            let p = config.policy(f.id)
+            guard let r = f.release, f.alert(p, at: Date()), !config.muted(p, at: Date()) else { continue }
+            if p.afterExit && !NSRunningApplication.runningApplications(withBundleIdentifier: f.app.bundle).isEmpty
+            {
+                continue
+            }
+            do {
+                let key = digest(f.id + r.key + String(p.prerelease))
+                let store = try Store(home)
+                if config.notifications, (try store.get("posted:" + key, Bool.self)) != true {
+                    if p.star || p.afterExit {
+                        let c = UNMutableNotificationContent()
+                        c.title = f.app.name + " · " + r.version
+                        c.body = label(f.status)
+                        try await UNUserNotificationCenter.current().add(
+                            UNNotificationRequest(identifier: key, content: c, trigger: nil))
+                        try store.put("posted:" + key, true)
+                    } else {
+                        digestRows.append((key, f))
+                    }
+                }
+                if config.webhook, (try store.get("hook:" + key, Bool.self)) != true {
+                    try await Integrations.send(f, config)
+                    try store.put("hook:" + key, true)
+                }
+            } catch {
+                message(t("通知发送失败，请检查设置", "Notification failed. Check settings."))
+                break
+            }
+        }
+        if !digestRows.isEmpty {
+            do {
+                let content = UNMutableNotificationContent()
+                content.title = t("发现 \(digestRows.count) 项新发布", "\(digestRows.count) releases")
+                content.body = digestRows.prefix(5).map { $0.1.app.name + " " + ($0.1.release?.version ?? "") }
+                    .joined(separator: "  ·  ")
+                let id = digest(digestRows.map { $0.0 }.sorted().joined())
+                try await UNUserNotificationCenter.current().add(
+                    UNNotificationRequest(identifier: id, content: content, trigger: nil))
+                let db = try Store(home)
+                try db.transaction { for (key, _) in digestRows { try db.put("posted:" + key, true) } }
+            } catch { message(t("汇总通知失败", "Digest delivery failed")) }
+        }
+    }
+}
+
+typealias App = UpdateRadarCore.App
+typealias Settings = UpdateRadarCore.Settings

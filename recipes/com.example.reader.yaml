@@ -1,0 +1,7 @@
+schema_version: 1
+bundle: com.example.reader
+name: Example Reader
+page: https://example.org/reader
+kind: json_path
+source: https://example.org/reader/releases.json
+field: releases.0.version

@@ -1,0 +1,181 @@
+import Foundation
+
+package enum Radar {
+    static func classify(_ app: App, _ r: Release, policy: Policy, source: String) -> Status {
+        if !r.compatible
+            || (!r.minOS.isEmpty && ![.orderedSame, .orderedAscending].contains(r.minOS.compared(to: Host.os)))
+        {
+            return .incompatible
+        }
+        if !policy.prerelease && r.version.contains("-") { return .unavailable }
+        if policy.locked || policy.skip == r.key { return .held }
+        if !app.installed { return .published }
+        if app.bundle == "tool:agy" && app.version.isEmpty { return .unknown }
+        if source == "lark" && (Int(app.version.split(separator: ".").first ?? "") ?? 0) > 100 { return .unknown }
+        let build =
+            (source == "sparkle_appcast" || (source == "meeting" && app.version == r.version)) && !r.build.isEmpty
+        let rel = build ? r.build.compared(to: app.build) : r.version.compared(to: app.version)
+        switch rel {
+        case .orderedDescending:
+            if build && r.version.compared(to: app.version) == .orderedAscending { return .conflict }
+            return r.phased || app.bundle == Catalog.codex ? .published : .available
+        case .orderedSame: return .current
+        case .orderedAscending: return .newerLocal
+        default: return .unknown
+        }
+    }
+    static func inspect(_ a: App, _ s: Settings, _ client: Client, _ home: Home, _ extra: Recipe?) async -> Finding
+    {
+        let p = s.policy(a.id)
+        let (page, probes) = Catalog.probes(a, s, extra: extra)
+        var result = Finding(app: a, page: page, checked: Date())
+        if p.paused {
+            result.status = .paused
+            return result
+        }
+        if probes.isEmpty {
+            result.status = .unavailable
+            result.reason = a.bundle == Catalog.codex ? "opt-in" : (page.isEmpty ? "unknown" : "manual")
+            return result
+        }
+        var releases = [(Release, String)]()
+        let scope = appVersion + "|" + s.region + "|" + String(p.prerelease)
+        for probe in probes {
+            let host = URL(string: probe.url)?.host ?? "?"
+            var evidence = Evidence(origin: probe.kind, host: host, code: "")
+            do {
+                let (data, code) = try await client.load(probe, scope: scope)
+                evidence.code = code
+                let r = try Parser.read(data, probe: probe, app: a, policy: p)
+                if probe.kind == "store", let u = URL(string: r.url), HTTP.permitted(u) { result.page = r.url }
+                releases.append((r, probe.kind))
+                evidence.version = r.version
+                evidence.lastOK = Date()
+                try Store(home).put("ok:" + digest(probe.url), Date())
+            } catch {
+                evidence.detail =
+                    (error as? Problem)?.description ?? "Network or parse error \((error as NSError).code)"
+                evidence.lastOK = try? Store(home).get("ok:" + digest(probe.url), Date.self)
+            }
+            result.sources.append(evidence)
+        }
+        if let (release, kind) = releases.first {
+            result.release = release
+            result.status = classify(a, release, policy: p, source: kind)
+            if releases.contains(where: { $0.0.key != release.key }) { result.status = .conflict }
+            if extra != nil { result.reason = "custom" }
+        } else {
+            result.status = .failed
+        }
+        return result
+    }
+
+    package static func run(
+        home: Home, online: Bool = false, due: Bool = false, only: String? = nil, verify: Bool = false,
+        early: Bool = false
+    ) async throws -> [Finding] {
+        let lock = try home.lock("scan")
+        defer { lock.unlock() }
+        var settings = try home.settings()
+        let db = try Store(home)
+        let ext = try Rules.load(home, settings)
+        var apps = Scanner.scan(settings)
+        if verify {
+            apps = Set(Catalog.builtins.keys).union(ext.keys).sorted().map { key in
+                apps.first { $0.bundle == key } ?? Catalog.watch(key)
+            }
+        }
+        if let only { apps = apps.filter { $0.bundle == only || $0.id == only || $0.name == only } }
+        if early || verify {
+            for a in apps where a.bundle == Catalog.codex {
+                settings.policies[a.id, default: Policy()].early = true
+            }
+        }
+        if !verify { try db.transaction { for a in apps where a.installed { try db.observe(a) } } }
+        let client = Client(home, settings)
+        var output = [Finding]()
+        var pending = [App]()
+        let old = try db.get("results", [Finding].self) ?? []
+        let previous = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for a in apps {
+            let policy = settings.policy(a.id)
+            var cached = previous[a.id]
+            if cached?.app.bundle != a.bundle || cached?.app.version != a.version || cached?.app.build != a.build
+                || cached?.app.identity != a.identity || cached?.app.owner != a.owner
+            {
+                cached = nil
+            }
+            if let prior = cached {
+                if prior.status == .paused && !policy.paused
+                    || prior.app.bundle == Catalog.codex && !policy.early && prior.release != nil
+                {
+                    cached = nil
+                }
+                if let r = prior.release, let origin = prior.sources.first(where: { !$0.version.isEmpty })?.origin,
+                    ![.conflict, .withdrawn, .failed].contains(prior.status)
+                {
+                    cached?.status = classify(a, r, policy: policy, source: origin)
+                }
+            }
+            let elapsed = Date().timeIntervalSince(cached?.checked ?? .distantPast)
+            if online && (!due || elapsed >= settings.interval(policy)) {
+                pending.append(a)
+            } else {
+                var finding = cached ?? Finding(app: a, page: Catalog.probes(a, settings, extra: ext[a.bundle]).0)
+                finding.app = a
+                if policy.paused { finding.status = .paused }
+                output.append(finding)
+            }
+        }
+        let snapshot = settings
+        await withTaskGroup(of: Finding.self) { group in
+            for (i, a) in pending.enumerated() {
+                if i >= 4, let f = await group.next() { output.append(f) }
+                group.addTask { await inspect(a, snapshot, client, home, ext[a.bundle]) }
+            }
+            for await f in group { output.append(f) }
+        }
+        try Task.checkCancellation()
+        output.sort { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
+        if verify { return output }
+        try db.transaction {
+            for i in output.indices {
+                var f = output[i]
+                let before = previous[f.id]
+                guard let r = f.release else { continue }
+                if f.status == .withdrawn && before?.status == .withdrawn { continue }
+                let key = "latest:" + digest(f.id)
+                let last = try db.get(key, Finding.self)
+                if last?.release?.key == r.key {
+                    f.firstSeen = last?.firstSeen ?? Date()
+                } else {
+                    f.firstSeen = Date()
+                    if [.available, .published].contains(f.status) { try db.event(f.app, "found", r.key) }
+                    if let old = last?.release, old.version.compared(to: r.version) == .orderedDescending,
+                        last?.sources.first?.host == f.sources.first?.host && !old.version.contains("-")
+                    {
+                        f.status = .withdrawn
+                        if before?.status != .withdrawn || before?.release?.key != r.key {
+                            try db.event(f.app, "withdrawn", old.version + " → " + r.version)
+                        }
+                    }
+                }
+                if let from = before?.sources.first(where: { !$0.version.isEmpty })?.host,
+                    let to = f.sources.first(where: { !$0.version.isEmpty })?.host, from != to
+                {
+                    try db.event(f.app, "source", from + " → " + to)
+                }
+                if f.status != .withdrawn { try db.put(key, f) }
+                output[i] = f
+            }
+            let ids = Set(output.map(\.id))
+            let retained = only == nil ? [] : old.filter { !ids.contains($0.id) }
+            try db.put("results", output + retained)
+        }
+        return output
+    }
+    package static func history(_ home: Home) async throws -> [Event] { try Store(home).history() }
+    package static func saveNote(_ home: Home, _ app: App, _ text: String) async throws {
+        try Store(home).event(app, "issue", String(text.prefix(500)))
+    }
+}

@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+
+@testable import UpdateRadarCore
+
+@Test func rawRulesAndRestrictedFeeds() throws {
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    try FileManager.default.createDirectory(at: h.file("recipes"), withIntermediateDirectories: true)
+    let file = h.file("recipes/org.example.yaml")
+    let text = """
+        schema_version: 1
+        bundle: org.example
+        name: Sample
+        source: https://example.org/releases.json
+        kind: json_path
+        page: https://example.org/
+        field: items.0.version
+        """
+    try text.write(to: file, atomically: true, encoding: .utf8)
+    let rules = try Rules.load(h, Settings())
+    let probe = try #require(Catalog.probes(sample(), Settings(), extra: rules["org.example"]).1.first)
+    let r = try Parser.read(
+        Data(#"{"items":[{"version":"4.0"}]}"#.utf8), probe: probe, app: sample(), policy: Policy())
+    #expect(r.version == "4.0")
+    try (text + "\nupdate_tier: full").write(to: file, atomically: true, encoding: .utf8)
+    #expect(throws: Problem.self) { try Rules.load(h, Settings()) }
+}
+@Test func policiesDoNotLeak() throws {
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let personal = FileManager.default.homeDirectoryForCurrentUser.path
+    let key = personal + "/Applications/Test.app"
+    try h.edit {
+        $0.policies[key, default: Policy()].early = true
+        $0.policies[key, default: Policy()].star = true
+        $0.rulesURL = "private"
+        $0.ruleKey = "private"
+    }
+    let exported = try h.export()
+    let visible = String(decoding: exported, as: UTF8.self).replacingOccurrences(of: "\\/", with: "/")
+    #expect(!visible.contains(personal))
+    #expect(!visible.contains("private"))
+    try h.restore(exported)
+    let s = try h.settings()
+    #expect(!s.policy(key).early && s.policy(key).star)
+}
+@Test func selfRelease() throws {
+    let raw = Data(
+        #"{"tag_name":"v1.2.0","draft":false,"prerelease":false,"assets":[{"name":"SHA256SUMS.txt","browser_download_url":"https://example.org/SHA256SUMS.txt"}]}"#
+            .utf8)
+    let r = try SelfUpdate.parse(raw, "example/app")
+    #expect(r.checksums == nil)
+    #expect(r.version == "1.2.0")
+}
+@Test func deliveryFilters() {
+    let now = Date()
+    var f = Finding(
+        app: sample(), status: .available, release: Release(version: "1.4"), checked: now, firstSeen: now)
+    var p = Policy()
+    #expect(f.alert(p, at: now))
+    p.delayDays = 1
+    #expect(!f.alert(p, at: now))
+    p.delayDays = 0
+    p.notify = "security"
+    #expect(!f.alert(p, at: now))
+    p.notify = "major"
+    #expect(!f.alert(p, at: now))
+    f.release?.version = "2.0"
+    #expect(f.alert(p, at: now))
+    f.checked = now.addingTimeInterval(-200000)
+    #expect(!f.alert(p, at: now))
+}
+@Test func isolatedManualFeeds() throws {
+    var a = sample()
+    a.feed = "https://example.com/"
+    a.channel = "arm64"
+    #expect(Catalog.probes(a, Settings()).1.isEmpty)
+    var s = Settings()
+    s.policies[a.id, default: Policy()].early = true
+    #expect(Catalog.probes(a, s).1.last?.url == "https://example.com/arm64-mac.yml")
+    #expect(!Integrations.local(URL(string: "http://127.0.0.1:11434/other")!))
+    #expect(Integrations.local(URL(string: "http://127.0.0.1:11434/api/generate")!))
+}
+@Test func independentCopies() throws {
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let db = try Store(h)
+    var a = sample()
+    try db.observe(a)
+    a.path = "/tmp/other.app"
+    try db.observe(a)
+    #expect(try db.history().allSatisfy { $0.kind == "first" })
+    #expect(try db.history().count == 2)
+}
+@Test func recoverableTransactions() throws {
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let db = try Store(h)
+    do {
+        try db.transaction {
+            try db.put("key", "value")
+            throw Problem("simulated interruption")
+        }
+    } catch {}
+    #expect(try db.get("key", String.self) == nil)
+    let old = Date()
+    let cache = Cache(body: Data("release".utf8), etag: "tag", ok: old)
+    try db.put("cache", cache)
+    #expect(try Store(h).get("cache", Cache.self)?.body == cache.body)
+    let probe = Probe("electron", "https://example.org/manifest")
+    #expect(Client.key(probe, "cn") != Client.key(probe, "us"))
+}

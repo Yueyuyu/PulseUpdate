@@ -1,0 +1,159 @@
+import CryptoKit
+import Foundation
+import Security
+
+enum Verification {
+    static let limit: Int64 = 1_500_000_000
+    static let expanded: Int64 = 5_000_000_000
+    static func run(_ command: String, _ arguments: [String]) throws {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: command)
+        task.arguments = arguments
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = FileHandle.nullDevice
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else {
+            throw Problem(URL(fileURLWithPath: command).lastPathComponent + " rejected the operation")
+        }
+    }
+    static func hash(_ data: Data, _ r: Release, _ key: String) throws {
+        guard data.count > 0, data.count <= limit, r.size == 0 || r.size == data.count else {
+            throw Problem("Invalid package length")
+        }
+        guard !r.sha256.isEmpty || !r.sha512.isEmpty || !r.ed.isEmpty else { throw Problem("No digest") }
+        if !r.sha256.isEmpty,
+            SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() != r.sha256.lowercased()
+        {
+            throw Problem("SHA-256 mismatch")
+        }
+        if !r.sha512.isEmpty, Data(SHA512.hash(data: data)) != Data(base64Encoded: r.sha512) {
+            throw Problem("SHA-512 mismatch")
+        }
+        if !r.ed.isEmpty {
+            guard let raw = Data(base64Encoded: key), let signature = Data(base64Encoded: r.ed),
+                let pub = try? Curve25519.Signing.PublicKey(rawRepresentation: raw),
+                pub.isValidSignature(signature, for: data)
+            else { throw Problem("Ed25519 mismatch") }
+        }
+    }
+    // Parse the bounded central directory before handing a ZIP to the system extractor.
+    static func zipBudget(_ d: Data) throws {
+        let invalid = Problem("Unsupported ZIP structure")
+        func word(_ i: Int) -> Int { Int(d[i]) | Int(d[i + 1]) << 8 }
+        func number(_ i: Int) -> Int { word(i) | word(i + 2) << 16 }
+        guard d.count >= 22,
+            let end = d.range(
+                of: Data([80, 75, 5, 6]), options: .backwards, in: max(0, d.count - 65557)..<d.count)?.lowerBound,
+            end + 22 <= d.count, end + 22 + word(end + 20) == d.count, number(end + 4) == 0,
+            word(end + 8) == word(end + 10), word(end + 10) < 65535
+        else { throw invalid }
+        var offset = number(end + 16)
+        var size = 0
+        guard offset + number(end + 12) == end else { throw invalid }
+        var paths = Set<String>()
+        for _ in 0..<word(end + 10) {
+            guard offset + 46 <= end, number(offset) == 0x0201_4b50, word(offset + 8) & 1 == 0 else {
+                throw invalid
+            }
+            let n = word(offset + 28)
+            let local = number(offset + 42)
+            let length = number(offset + 24)
+            guard length < expanded, local + 30 + n <= end, number(local) == 0x0403_4b50, word(local + 26) == n,
+                n > 0, n <= 2048, offset + 46 + n <= end
+            else { throw invalid }
+            let bytes = d[(offset + 46)..<(offset + 46 + n)]
+            guard bytes.elementsEqual(d[(local + 30)..<(local + 30 + n)]),
+                let path = String(data: bytes, encoding: .utf8),
+                !path.hasPrefix("/"), !path.contains("\\"), !path.contains("\0"),
+                !path.split(separator: "/").contains(".."),
+                paths.insert(path).inserted
+            else { throw Problem("Unsafe archive path") }
+            size += length
+            guard size <= expanded else { throw Problem("Expanded size limit exceeded") }
+            offset += 46 + n + word(offset + 30) + word(offset + 32)
+        }
+        guard offset == end else { throw invalid }
+    }
+    static func inspectTree(_ root: URL) throws {
+        let base = root.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        var problem = false
+        var count = 0
+        var total = 0
+        guard
+            let items = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey],
+                errorHandler: { _, _ in
+                    problem = true
+                    return false
+                })
+        else { throw Problem("Cannot enumerate package") }
+        for case let u as URL in items {
+            count += 1
+            let values = try u.resourceValues(forKeys: [
+                .fileSizeKey, .isSymbolicLinkKey, .isRegularFileKey, .isDirectoryKey,
+            ])
+            if values.isSymbolicLink == true {
+                let literal = try FileManager.default.destinationOfSymbolicLink(atPath: u.path)
+                guard !literal.hasPrefix("/"), u.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(base),
+                    FileManager.default.fileExists(atPath: u.path)
+                else { throw Problem("External link in package") }
+            } else if values.isRegularFile == true {
+                total += values.fileSize ?? 0
+            } else if values.isDirectory != true {
+                throw Problem("Unexpected file type")
+            }
+            guard count <= 150000, total <= expanded else { throw Problem("Package limits exceeded") }
+        }
+        if problem { throw Problem("Incomplete package") }
+    }
+    static func unpack(_ archive: URL, _ work: URL, _ destination: URL) throws {
+        let folder = work.appendingPathComponent("contents")
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        let image = archive.pathExtension == "dmg"
+        if image {
+            try run(
+                "/usr/bin/hdiutil",
+                ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", folder.path, archive.path])
+        } else {
+            try zipBudget(Data(contentsOf: archive, options: .mappedIfSafe))
+            try run(
+                "/usr/bin/bsdtar",
+                ["--no-same-owner", "--no-same-permissions", "-xkf", archive.path, "-C", folder.path])
+        }
+        defer { if image { try? run("/usr/bin/hdiutil", ["detach", folder.path]) } }
+        let entries = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        let apps = entries.filter { $0.pathExtension == "app" }
+        guard apps.count == 1, let candidate = apps.first,
+            try candidate.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true
+        else { throw Problem("Expected exactly one application") }
+        try inspectTree(candidate)
+        try manager.copyItem(at: candidate, to: destination)
+    }
+    static func identity(_ a: App, _ b: App) throws {
+        guard !a.team.isEmpty, a.team == b.team, a.bundle == b.bundle,
+            !a.identity.isEmpty, !b.identity.isEmpty, a.arch.contains(Host.arch), b.arch.contains(Host.arch)
+        else { throw Problem("Signing identity or CPU mismatch") }
+    }
+    static func verify(_ origin: URL, _ destination: URL) throws {
+        var old: SecStaticCode?
+        var new: SecStaticCode?
+        var requirement: SecRequirement?
+        guard SecStaticCodeCreateWithPath(origin as CFURL, [], &old) == 0, let old,
+            SecStaticCodeCreateWithPath(destination as CFURL, [], &new) == 0, let new,
+            SecCodeCopyDesignatedRequirement(old, [], &requirement) == 0, let requirement,
+            SecStaticCodeCheckValidity(new, [], requirement) == 0
+        else { throw Problem("Designated requirement mismatch") }
+        for url in [origin, destination] {
+            try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", url.path])
+        }
+        try run(
+            "/usr/bin/codesign",
+            ["--verify", "--strict", "--test-requirement", "=anchor apple generic and notarized", destination.path])
+        try run("/usr/sbin/spctl", ["--assess", "--type", "execute", destination.path])
+        try run("/usr/bin/syspolicy_check", ["distribution", destination.path])
+    }
+}
