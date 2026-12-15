@@ -89,7 +89,7 @@ struct VisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
-// MARK: - Refreshed Cobalt RadarMark Icon
+// MARK: - Sculpted Cobalt Radar Beacon App Icon
 
 struct RadarMark: View {
     var body: some View {
@@ -99,81 +99,175 @@ struct RadarMark: View {
             let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
             let squircle = Path(roundedRect: rect, cornerRadius: 23.5, style: .continuous)
 
-            // Deep Cobalt to Indigo metallic base
+            // 1. Deep Sapphire-to-Cobalt dimensional base
             c.fill(
                 squircle,
                 with: .linearGradient(
                     Gradient(colors: [
-                        Color(rgb: 0x4F8EF7),
-                        Color(rgb: 0x2563EB),
-                        Color(rgb: 0x1D42A8),
+                        Color(rgb: 0x3B82F6),
+                        Color(rgb: 0x1D4ED8),
+                        Color(rgb: 0x0F2259),
                     ]),
-                    startPoint: CGPoint(x: 16, y: 0),
-                    endPoint: CGPoint(x: 84, y: 100)
+                    startPoint: CGPoint(x: 18, y: 0),
+                    endPoint: CGPoint(x: 82, y: 100)
                 )
             )
 
-            // Soft top specular radial aura
+            // Soft top-left ambient lift
             c.fill(
                 squircle,
                 with: .radialGradient(
-                    Gradient(colors: [Color.white.opacity(0.26), Color.white.opacity(0)]),
-                    center: CGPoint(x: 34, y: 18),
+                    Gradient(colors: [Color(rgb: 0x93C5FD, opacity: 0.42), Color.clear]),
+                    center: CGPoint(x: 28, y: 16),
                     startRadius: 2,
                     endRadius: 68
                 )
             )
 
-            // Subtle inner radar ring
-            let innerHalo = Path(ellipseIn: CGRect(x: 14, y: 14, width: 72, height: 72))
-            c.stroke(innerHalo, with: .color(.white.opacity(0.14)), lineWidth: 1.4)
+            // Subtle cyan energy glow behind center beacon
+            c.fill(
+                squircle,
+                with: .radialGradient(
+                    Gradient(colors: [Color(rgb: 0x38BDF8, opacity: 0.28), Color.clear]),
+                    center: CGPoint(x: 52, y: 48),
+                    startRadius: 4,
+                    endRadius: 46
+                )
+            )
 
-            // Crisp update orbit arc + precision aligned arrow head
-            let pen = StrokeStyle(lineWidth: 5.8, lineCap: .round, lineJoin: .round)
-            let radius: CGFloat = 30.5
-            let endDeg: CGFloat = -42
-            let endRad = endDeg * .pi / 180
-            let tip = CGPoint(x: 50 + radius * cos(endRad), y: 50 + radius * sin(endRad))
-
-            var ring = Path()
-            ring.addArc(
-                center: CGPoint(x: 50, y: 50),
-                radius: radius,
-                startAngle: .degrees(36),
-                endAngle: .degrees(Double(endDeg)),
+            // 2. Radar sweep beam sector (upper-right quadrant, clipped to outer radar disc)
+            let outerRadius: CGFloat = 35.5
+            let center = CGPoint(x: 50, y: 50)
+            var sweep = Path()
+            sweep.move(to: center)
+            sweep.addArc(
+                center: center,
+                radius: outerRadius,
+                startAngle: .degrees(-120),
+                endAngle: .degrees(-28),
                 clockwise: false
             )
-            ring.move(to: CGPoint(x: tip.x - 1.5, y: tip.y - 11.2))
-            ring.addLine(to: tip)
-            ring.addLine(to: CGPoint(x: tip.x - 11.4, y: tip.y + 0.8))
-            c.stroke(ring, with: .color(.white), style: pen)
+            sweep.closeSubpath()
+            c.fill(
+                sweep,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(rgb: 0x5EEAD4, opacity: 0.34),
+                        Color(rgb: 0x38BDF8, opacity: 0.14),
+                        Color(rgb: 0x38BDF8, opacity: 0.0),
+                    ]),
+                    startPoint: CGPoint(x: 80, y: 28),
+                    endPoint: CGPoint(x: 34, y: 20)
+                )
+            )
 
-            // Precision ECG pulse waveform
-            var wave = Path()
-            wave.addLines([
-                CGPoint(x: 29, y: 52),
-                CGPoint(x: 40, y: 52),
-                CGPoint(x: 47, y: 34),
-                CGPoint(x: 55.5, y: 66),
-                CGPoint(x: 63, y: 50),
-                CGPoint(x: 78, y: 50),
-            ])
-            c.stroke(wave, with: .color(.white), style: pen)
+            // 3. Precision concentric orbital radar rings
+            let outerRing = Path(
+                ellipseIn: CGRect(
+                    x: center.x - outerRadius, y: center.y - outerRadius,
+                    width: outerRadius * 2, height: outerRadius * 2
+                )
+            )
+            c.stroke(outerRing, with: .color(.white.opacity(0.22)), lineWidth: 1.5)
 
-            // Luminous emerald signal spark at pulse exit
-            let spark = Path(ellipseIn: CGRect(x: 74.5, y: 46.5, width: 7, height: 7))
-            c.fill(spark, with: .color(Color(rgb: 0x5EEAD4)))
+            let innerRadius: CGFloat = 23.5
+            let innerRing = Path(
+                ellipseIn: CGRect(
+                    x: center.x - innerRadius, y: center.y - innerRadius,
+                    width: innerRadius * 2, height: innerRadius * 2
+                )
+            )
+            c.stroke(innerRing, with: .color(.white.opacity(0.16)), lineWidth: 1.3)
 
-            // Delicate outer rim highlight
+            // Subtle glowing radar highlight arc leading into the blip
+            var leadArc = Path()
+            leadArc.addArc(
+                center: center,
+                radius: outerRadius,
+                startAngle: .degrees(-98),
+                endAngle: .degrees(-30),
+                clockwise: false
+            )
+            c.stroke(
+                leadArc,
+                with: .linearGradient(
+                    Gradient(colors: [Color(rgb: 0x5EEAD4, opacity: 0.05), Color(rgb: 0x5EEAD4, opacity: 0.92)]),
+                    startPoint: CGPoint(x: 42, y: 15),
+                    endPoint: CGPoint(x: 81, y: 32)
+                ),
+                style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+            )
+
+            // 4. Sculpted floating upward update beacon arrow (with soft grounded shadow)
+            let arrowColor = GraphicsContext.Shading.linearGradient(
+                Gradient(colors: [.white, Color(rgb: 0xE2EEFF)]),
+                startPoint: CGPoint(x: 50, y: 24),
+                endPoint: CGPoint(x: 50, y: 74)
+            )
+            let arrowStroke = StrokeStyle(lineWidth: 8.6, lineCap: .round, lineJoin: .round)
+
+            var arrowPath = Path()
+            // Vertical precision stem
+            arrowPath.move(to: CGPoint(x: 50, y: 69))
+            arrowPath.addLine(to: CGPoint(x: 50, y: 33))
+            // Crisp ascending chevron head
+            arrowPath.move(to: CGPoint(x: 33.5, y: 47.5))
+            arrowPath.addLine(to: CGPoint(x: 50, y: 31))
+            arrowPath.addLine(to: CGPoint(x: 66.5, y: 47.5))
+
+            // Grounded shadow beneath floating arrow
+            c.drawLayer { layer in
+                layer.addFilter(.shadow(color: Color(rgb: 0x09163A, opacity: 0.45), radius: 5, x: 0, y: 3.5))
+                layer.stroke(arrowPath, with: arrowColor, style: arrowStroke)
+            }
+
+            // Crisp horizontal launch baseline below arrow
+            var pulseBase = Path()
+            pulseBase.move(to: CGPoint(x: 37, y: 77))
+            pulseBase.addLine(to: CGPoint(x: 63, y: 77))
+            c.stroke(
+                pulseBase,
+                with: .linearGradient(
+                    Gradient(colors: [
+                        Color(rgb: 0x5EEAD4, opacity: 0.35),
+                        Color(rgb: 0x5EEAD4, opacity: 0.95),
+                        Color(rgb: 0x5EEAD4, opacity: 0.35),
+                    ]),
+                    startPoint: CGPoint(x: 37, y: 77),
+                    endPoint: CGPoint(x: 63, y: 77)
+                ),
+                style: StrokeStyle(lineWidth: 4.4, lineCap: .round)
+            )
+
+            // 5. Luminous radar detection blip on the upper-right orbit (-30 deg)
+            let blipAngle: CGFloat = -30 * .pi / 180
+            let blip = CGPoint(
+                x: center.x + outerRadius * cos(blipAngle), y: center.y + outerRadius * sin(blipAngle))
+            let blipHalo = Path(ellipseIn: CGRect(x: blip.x - 8.5, y: blip.y - 8.5, width: 17, height: 17))
+            c.fill(
+                blipHalo,
+                with: .radialGradient(
+                    Gradient(colors: [Color(rgb: 0x5EEAD4, opacity: 0.55), Color.clear]),
+                    center: blip,
+                    startRadius: 1,
+                    endRadius: 8.5
+                )
+            )
+            let blipDot = Path(ellipseIn: CGRect(x: blip.x - 4.3, y: blip.y - 4.3, width: 8.6, height: 8.6))
+            c.fill(blipDot, with: .color(Color(rgb: 0x5EEAD4)))
+            let blipCore = Path(ellipseIn: CGRect(x: blip.x - 2.1, y: blip.y - 2.1, width: 4.2, height: 4.2))
+            c.fill(blipCore, with: .color(.white.opacity(0.92)))
+
+            // 6. Crisp glass outer rim highlight
             let rim = Path(roundedRect: rect.insetBy(dx: 1, dy: 1), cornerRadius: 22.5, style: .continuous)
             c.stroke(
                 rim,
                 with: .linearGradient(
-                    Gradient(colors: [Color.white.opacity(0.36), Color.white.opacity(0.05)]),
+                    Gradient(colors: [Color.white.opacity(0.42), Color.white.opacity(0.06)]),
                     startPoint: CGPoint(x: 50, y: 0),
                     endPoint: CGPoint(x: 50, y: 100)
                 ),
-                lineWidth: 1.2
+                lineWidth: 1.3
             )
         }
         .aspectRatio(1, contentMode: .fit)
@@ -503,6 +597,7 @@ struct PulseMenuOption<Value: Hashable>: Identifiable {
 
 private final class MenuAnchorView: NSView {
     private var callbacks = [Int: () -> Void]()
+    override var isFlipped: Bool { true }
 
     func showMenu(items: [(title: String, selected: Bool, action: () -> Void)], dark: Bool) {
         let menu = NSMenu()
@@ -830,6 +925,53 @@ struct EmptyStateView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 68)
+    }
+}
+
+// MARK: - Wrapping Flow Layout
+
+struct WrapFlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                y += rowHeight + lineSpacing
+                x = 0
+                rowHeight = 0
+            }
+            x += size.width
+            usedWidth = max(usedWidth, x)
+            x += spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: min(maxWidth, usedWidth), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                y += rowHeight + lineSpacing
+                x = bounds.minX
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

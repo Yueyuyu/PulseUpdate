@@ -34,6 +34,8 @@ enum Page: String, CaseIterable {
     @Published var busy = false
     @Published var toast = ""
     @Published var alert = ""
+    @Published var alertActionTitle = ""
+    @Published var alertActionURL: URL?
     @Published var ready = false
     @Published var subscription = ""
     @Published var repo = ""
@@ -186,7 +188,21 @@ enum Page: String, CaseIterable {
             if toast == text { toast = "" }
         }
     }
-    func fail(_ e: Error) { alert = e.localizedDescription }
+    func fail(_ e: Error) {
+        alertActionTitle = ""
+        alertActionURL = nil
+        alert = e.localizedDescription
+    }
+    func prompt(_ message: String, actionTitle: String = "", url: String = "") {
+        alertActionTitle = actionTitle
+        alertActionURL = URL(string: url)
+        alert = message
+    }
+    func clearAlert() {
+        alert = ""
+        alertActionTitle = ""
+        alertActionURL = nil
+    }
     func change(_ update: (inout Settings) -> Void) {
         guard !configError else {
             message(t("配置损坏，请先从备份导入", "Restore settings from a backup first"))
@@ -317,9 +333,26 @@ enum Page: String, CaseIterable {
                 }
                 objectWillChange.send()
                 if SMAppService.mainApp.status == .requiresApproval {
-                    message(t("请在系统设置中批准", "Approve in System Settings"))
+                    prompt(
+                        t(
+                            "请在「系统设置 → 通用 → 登录项」中批准 PulseUpdate 后台运行。",
+                            "Approve PulseUpdate in System Settings → General → Login Items."
+                        ),
+                        actionTitle: t("打开登录项设置", "Open Login Items"),
+                        url: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+                    )
                 }
-            } catch { fail(error) }
+            } catch {
+                objectWillChange.send()
+                prompt(
+                    t(
+                        "当前无法自动注册登录启动（本地临时签名或未移入应用程序目录时可能受限）。请将应用移入「应用程序」后重试，或在系统设置中手动添加。",
+                        "Could not register Login Item automatically. Move PulseUpdate.app to Applications and try again, or add it in System Settings."
+                    ),
+                    actionTitle: t("打开登录项设置", "Open Login Items"),
+                    url: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+                )
+            }
         }
     }
     func permissions(_ enable: Bool) {
@@ -329,13 +362,53 @@ enum Page: String, CaseIterable {
         }
         guard !testing, Bundle.main.bundleIdentifier != nil else { return }
         Task {
+            let center = UNUserNotificationCenter.current()
+            let current = await center.notificationSettings()
+            if current.authorizationStatus == .denied {
+                change { $0.notifications = false }
+                prompt(
+                    t(
+                        "系统通知此前已被关闭。请在「系统设置 → 通知 → PulseUpdate」中手动开启。",
+                        "Notifications are currently disabled for PulseUpdate. Enable them in System Settings → Notifications."
+                    ),
+                    actionTitle: t("打开通知设置", "Open Notification Settings"),
+                    url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                )
+                return
+            }
+            if current.authorizationStatus == .authorized || current.authorizationStatus == .provisional {
+                change { $0.notifications = true }
+                return
+            }
             do {
-                let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [
-                    .alert, .sound,
-                ])
+                let granted = try await center.requestAuthorization(options: [.alert, .sound])
                 change { $0.notifications = granted }
-                if !granted { message(t("请在系统设置中开启通知", "Enable notifications in System Settings")) }
-            } catch { fail(error) }
+                if !granted {
+                    prompt(
+                        t(
+                            "未获得系统通知授权。如需接收更新提醒，请在「系统设置 → 通知」中开启。",
+                            "Notification permission was not granted. Enable it in System Settings → Notifications."
+                        ),
+                        actionTitle: t("打开通知设置", "Open Notification Settings"),
+                        url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                    )
+                }
+            } catch {
+                change { $0.notifications = false }
+                let ns = error as NSError
+                if ns.domain == UNError.errorDomain && ns.code == UNError.notificationsNotAllowed.rawValue {
+                    prompt(
+                        t(
+                            "macOS 当前阻止此本地临时签名版本请求系统通知。请将 PulseUpdate.app 移入「应用程序」或使用本地开发证书签名后，再在「系统设置 → 通知」中开启。",
+                            "macOS blocks notifications for this local ad-hoc build. Move PulseUpdate.app to Applications or sign with a local certificate, then enable it in System Settings → Notifications."
+                        ),
+                        actionTitle: t("打开通知设置", "Open Notification Settings"),
+                        url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                    )
+                } else {
+                    fail(error)
+                }
+            }
         }
     }
     func notify(_ rows: [Finding]) async {

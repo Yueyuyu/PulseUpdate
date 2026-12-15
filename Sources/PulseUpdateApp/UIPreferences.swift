@@ -5,6 +5,7 @@ import UpdateRadarCore
 
 struct Preferences: View {
     @EnvironmentObject var m: Desk
+    @LocalState private var portDraft = ""
 
     var body: some View {
         let c = m.ink
@@ -313,15 +314,16 @@ struct Preferences: View {
                         PulseTextField(
                             ink: c,
                             placeholder: "Port",
-                            text: Binding(
-                                get: { String(m.config.proxyPort) },
-                                set: {
-                                    if let v = Int($0), (1...65535).contains(v) { m.change { $0.proxyPort = v } }
-                                }
-                            ),
+                            text: $portDraft,
                             monospaced: true
                         )
                         .frame(width: 96)
+                        .onAppear { portDraft = String(m.config.proxyPort) }
+                        .onChange(of: portDraft) { _, next in
+                            if let v = Int(next.trimmed), (1...65535).contains(v), v != m.config.proxyPort {
+                                m.change { $0.proxyPort = v }
+                            }
+                        }
                     }
                     .padding(14)
                 }

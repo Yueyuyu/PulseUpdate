@@ -40,7 +40,7 @@ extension WindowController {
                 update()
                 window.setFrame(NSRect(x: 0, y: 0, width: width, height: height), display: true)
                 window.center()
-                try await Task.sleep(for: .milliseconds(300))
+                try await Task.sleep(for: .milliseconds(280))
                 guard let v = window.contentView else { throw Problem("\(name): missing content view") }
                 guard v.bounds.size == CGSize(width: width, height: height) else {
                     throw Problem("\(name): expected \(width)x\(height), measured \(v.bounds.size)")
@@ -70,10 +70,10 @@ extension WindowController {
                 popWin.contentView = host
                 popWin.appearance = NSAppearance(named: m.night ? .darkAqua : .aqua)
                 let fitting = host.fittingSize
-                let height = max(220, min(520, Int(ceil(fitting.height))))
+                let height = max(180, min(520, Int(ceil(fitting.height))))
                 popWin.setFrame(NSRect(x: 0, y: 0, width: 332, height: height), display: true)
                 popWin.order(.below, relativeTo: 0)
-                try await Task.sleep(for: .milliseconds(200))
+                try await Task.sleep(for: .milliseconds(180))
                 guard let v = popWin.contentView,
                     let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)
                 else { throw Problem("\(name): cannot capture popover") }
@@ -86,10 +86,15 @@ extension WindowController {
                 print("PASS", name, 332, height, png.count)
             }
 
-            // Light Chinese: Library (narrow), Overview (wide 3-pane split + clean list), Popover
+            // 1. Library (narrow + wide split with non-comparable/warning app if present)
             m.go(.all)
             try await shot("Library")
+            if let warnApp = m.apps.first(where: { $0.status == .unknown }) ?? m.apps.first {
+                m.inspect(warnApp.id)
+                try await shot("LibrarySplit", 1080, 740)
+            }
 
+            // 2. Overview + 3-pane split + Inspector all 3 tabs
             m.go(.overview)
             try await shot("Overview", 1080, 740)
 
@@ -97,10 +102,17 @@ extension WindowController {
             if let f = sample {
                 m.inspect(f.id)
                 try await shot("OverviewSplit", 1080, 740)
+                m.inspectorTab = 1
+                try await shot("InspectorSources", 1080, 740)
+                m.config.appearance = "dark"
+                m.inspectorTab = 2
+                try await shot("InspectorPolicy", 1080, 740)
+                m.config.appearance = "light"
+                m.inspectorTab = 0
             }
             try await shotPopover("PopoverLight")
 
-            // Dark Chinese: Watchlist, Narrow Details, Popover Dark
+            // 3. Dark Chinese: Watchlist, Narrow Details, Popover Dark & Privacy
             m.config.appearance = "dark"
             m.go(.stars)
             try await shot("Stars")
@@ -111,30 +123,83 @@ extension WindowController {
             }
             try await shotPopover("PopoverDark")
 
-            // Dark English: Sources & Settings
+            m.config.privacy = true
+            try await shotPopover("PopoverPrivacy")
+            m.config.privacy = false
+
+            // 4. Dark English: Sources & Settings General
             m.config.language = "en"
             m.go(.sources)
             try await shot("Sources")
             m.go(.settings)
+            m.tab = 0
             try await shot("Settings")
 
-            // Light Chinese: Tasks, History, Onboarding Intro
+            // 5. All Settings tabs: Checks (expanded quiet hours), Network (custom proxy + sync), Data
             m.config.appearance = "light"
             m.config.language = "zh"
+            m.go(.settings)
+            m.tab = 1
+            m.config.quiet = true
+            try await shot("SettingsChecks")
+            m.config.quiet = false
+
+            m.tab = 2
+            m.config.proxy = "custom"
+            m.config.sync = true
+            try await shot("SettingsNetwork")
+            m.config.proxy = "system"
+            m.config.sync = false
+
+            m.config.appearance = "dark"
+            m.tab = 3
+            try await shot("SettingsData")
+
+            // 6. Light Chinese: Tasks, History, Onboarding all 3 steps
+            m.config.appearance = "light"
             m.go(.tasks)
             try await shot("Tasks")
             m.go(.timeline)
             try await shot("History")
+
             m.step = 1
             try await shot("Intro")
+            m.step = 2
+            try await shot("IntroStep2")
+            m.step = 3
+            try await shot("IntroStep3")
             m.step = 0
 
-            // Render AppIcon preview for visual inspection
+            // 7. AppIcon previews (hero 512px + multi-size contact sheet on light/dark)
             try Gallery.png(
                 RadarMark().padding(23),
                 size: CGSize(width: 256, height: 256),
                 scale: 2,
                 at: dir.appendingPathComponent("AppIconPreview.png")
+            )
+            let sheet = HStack(spacing: 0) {
+                HStack(spacing: 16) {
+                    RadarMark().frame(width: 96, height: 96)
+                    RadarMark().frame(width: 48, height: 48)
+                    RadarMark().frame(width: 28, height: 28)
+                    RadarMark().frame(width: 16, height: 16)
+                }
+                .padding(24)
+                .background(Color(rgb: 0xF7F8FB))
+                HStack(spacing: 16) {
+                    RadarMark().frame(width: 96, height: 96)
+                    RadarMark().frame(width: 48, height: 48)
+                    RadarMark().frame(width: 28, height: 28)
+                    RadarMark().frame(width: 16, height: 16)
+                }
+                .padding(24)
+                .background(Color(rgb: 0x12151A))
+            }
+            try Gallery.png(
+                sheet,
+                size: CGSize(width: 570, height: 144),
+                scale: 2,
+                at: dir.appendingPathComponent("AppIconSizes.png")
             )
 
             window.performClose(nil)

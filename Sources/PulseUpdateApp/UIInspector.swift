@@ -50,13 +50,18 @@ struct InspectorPane: View {
             .frame(height: 42)
             .background(c.inspectorGround)
             .overlay(alignment: .bottom) { Rectangle().fill(c.line).frame(height: 1) }
+            .zIndex(10)
 
             ScrollView {
                 Inspector(f: f, embedded: true)
                     .padding(16)
             }
+            .scrollClipDisabled(false)
+            .clipped()
             .background(c.inspectorGround)
+            .zIndex(1)
         }
+        .clipped()
     }
 }
 
@@ -233,9 +238,18 @@ struct Inspector: View {
                 }
 
                 if let r = f.release {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(hasUpdate ? c.accent : c.tertiary)
+                    let compareSymbol =
+                        f.status == .unknown || f.status == .conflict
+                        ? "arrow.left.arrow.right"
+                        : (f.status == .current ? "equal" : "arrow.right")
+                    let publishedColor: Color =
+                        isWarning
+                        ? c.warning
+                        : (hasUpdate ? c.accentText : (f.status == .current ? c.verified : c.secondary))
+
+                    Image(systemName: compareSymbol)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isWarning ? c.warning : (hasUpdate ? c.accent : c.tertiary))
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(m.t("公开版本", "Published"))
@@ -244,7 +258,7 @@ struct Inspector: View {
                         Text(r.version)
                             .font(.system(size: 15, weight: .bold))
                             .monospacedDigit()
-                            .foregroundStyle(hasUpdate ? c.accentText : c.verified)
+                            .foregroundStyle(publishedColor)
                     }
                 }
 
@@ -274,7 +288,7 @@ struct Inspector: View {
             .background(c.surfaceSubtle.opacity(0.75), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
             // Primary contextual actions
-            HStack(spacing: 8) {
+            WrapFlowLayout(spacing: 8, lineSpacing: 8) {
                 if f.canStage {
                     PulseButton(
                         ink: c,
@@ -706,7 +720,7 @@ struct Inspector: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(c.secondary)
 
-                FlowActionsRow {
+                WrapFlowLayout(spacing: 7, lineSpacing: 7) {
                     if let r = f.release {
                         PulseButton(
                             ink: c,
@@ -766,16 +780,6 @@ struct Inspector: View {
                     }
                 }
             }
-        }
-    }
-}
-
-private struct FlowActionsRow<Content: View>: View {
-    @ViewBuilder var content: () -> Content
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 7) { content() }
-            VStack(alignment: .leading, spacing: 7) { content() }
         }
     }
 }

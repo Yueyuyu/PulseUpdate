@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 import UpdateRadarCore
+import UserNotifications
 
 @main @MainActor struct Launcher {
     static func main() {
@@ -40,7 +41,10 @@ import UpdateRadarCore
     }
 }
 
-@MainActor final class WindowController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
+@MainActor
+final class WindowController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate,
+    UNUserNotificationCenterDelegate
+{
     let m: Desk
     var instance: Lease?
     var window: NSWindow!
@@ -85,6 +89,9 @@ import UpdateRadarCore
         window.center()
 
         if !m.testing {
+            if Bundle.main.bundleIdentifier != nil {
+                UNUserNotificationCenter.current().delegate = self
+            }
             window.setFrameAutosaveName("PulseUpdateMain")
             DistributedNotificationCenter.default().addObserver(
                 self, selector: #selector(show), name: .init("org.pulseupdate.show"), object: nil)
@@ -253,6 +260,13 @@ import UpdateRadarCore
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         show()
         return false
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 
     func windowWillClose(_ n: Notification) { if !m.testing && !quitting { NSApp.setActivationPolicy(.accessory) } }

@@ -201,6 +201,7 @@ struct MenuBarPopover: View {
             .background(c.surface)
         }
         .frame(width: 332)
+        .fixedSize(horizontal: false, vertical: true)
         .background(c.canvas)
         .foregroundStyle(c.text)
         .environment(\.colorScheme, m.night ? .dark : .light)

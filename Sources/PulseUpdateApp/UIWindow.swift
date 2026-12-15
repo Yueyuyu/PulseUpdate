@@ -26,10 +26,12 @@ struct Dashboard: View {
 
                 VStack(spacing: 0) {
                     header(showBack: showFullInspector)
+                        .zIndex(10)
 
                     Rectangle()
                         .fill(c.line)
                         .frame(height: 1)
+                        .zIndex(10)
 
                     HStack(spacing: 0) {
                         ScrollViewReader { proxy in
@@ -51,6 +53,8 @@ struct Dashboard: View {
                                 .padding(.top, 16)
                                 .padding(.bottom, 22)
                             }
+                            .scrollClipDisabled(false)
+                            .clipped()
                             .onChange(of: m.page) { proxy.scrollTo("top", anchor: .top) }
                             .onChange(of: m.selected) {
                                 if !showSplitInspector { proxy.scrollTo("top", anchor: .top) }
@@ -58,6 +62,7 @@ struct Dashboard: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(c.canvas)
+                        .clipped()
 
                         if showSplitInspector, let f = m.current {
                             Rectangle()
@@ -66,15 +71,20 @@ struct Dashboard: View {
 
                             InspectorPane(f: f)
                                 .frame(width: inspectorWidth)
+                                .clipped()
                                 .transition(reduced ? .identity : .move(edge: .trailing).combined(with: .opacity))
                         }
                     }
+                    .clipped()
+                    .zIndex(1)
                     .animation(reduced ? nil : .easeOut(duration: 0.18), value: showSplitInspector)
 
                     footer
+                        .zIndex(10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(c.canvas)
+                .clipped()
             }
             .foregroundStyle(c.text)
         }
@@ -106,9 +116,17 @@ struct Dashboard: View {
         .overlay { if m.step > 0 { Intro() } }
         .alert(
             m.t("需要处理", "Attention"),
-            isPresented: Binding(get: { !m.alert.isEmpty }, set: { if !$0 { m.alert = "" } })
+            isPresented: Binding(get: { !m.alert.isEmpty }, set: { if !$0 { m.clearAlert() } })
         ) {
-            Button(m.t("知道了", "OK")) { m.alert = "" }
+            if !m.alertActionTitle.isEmpty, let url = m.alertActionURL {
+                Button(m.alertActionTitle) {
+                    if !m.testing { NSWorkspace.shared.open(url) }
+                    m.clearAlert()
+                }
+                Button(m.t("稍后", "Later"), role: .cancel) { m.clearAlert() }
+            } else {
+                Button(m.t("知道了", "OK")) { m.clearAlert() }
+            }
         } message: {
             Text(m.alert)
         }
@@ -359,6 +377,7 @@ struct Dashboard: View {
         .frame(height: 36)
         .background(c.surface)
         .overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 1) }
+        .clipped()
     }
 
     // MARK: - List View
