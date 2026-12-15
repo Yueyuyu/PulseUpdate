@@ -355,6 +355,13 @@ enum Page: String, CaseIterable {
             }
         }
     }
+    nonisolated private static func notificationAuthorizationStatus() async -> UNAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                continuation.resume(returning: settings.authorizationStatus)
+            }
+        }
+    }
     func permissions(_ enable: Bool) {
         if !enable {
             change { $0.notifications = false }
@@ -362,9 +369,8 @@ enum Page: String, CaseIterable {
         }
         guard !testing, Bundle.main.bundleIdentifier != nil else { return }
         Task {
-            let center = UNUserNotificationCenter.current()
-            let current = await center.notificationSettings()
-            if current.authorizationStatus == .denied {
+            let status = await Self.notificationAuthorizationStatus()
+            if status == .denied {
                 change { $0.notifications = false }
                 prompt(
                     t(
@@ -376,10 +382,11 @@ enum Page: String, CaseIterable {
                 )
                 return
             }
-            if current.authorizationStatus == .authorized || current.authorizationStatus == .provisional {
+            if status == .authorized || status == .provisional {
                 change { $0.notifications = true }
                 return
             }
+            let center = UNUserNotificationCenter.current()
             do {
                 let granted = try await center.requestAuthorization(options: [.alert, .sound])
                 change { $0.notifications = granted }
