@@ -5,29 +5,64 @@ import Security
 enum Verification {
     static let limit: Int64 = 4_000_000_000
     static let expanded: Int64 = 10_000_000_000
-    static func run(_ command: String, _ arguments: [String]) throws {
+    private static func execute(_ command: String, _ arguments: [String], mergeOutput: Bool = false) throws -> (
+        Int32, String
+    ) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: command)
         task.arguments = arguments
         task.standardInput = FileHandle.nullDevice
-        task.standardOutput = FileHandle.nullDevice
-        let errPipe = Pipe()
-        task.standardError = errPipe
-        let errBuf = LockedBuffer(limit: 4096)
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
+        let pipe = Pipe()
+        if mergeOutput {
+            task.standardOutput = pipe
+            task.standardError = pipe
+        } else {
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = pipe
+        }
+        let buf = LockedBuffer(limit: 32768)
+        pipe.fileHandleForReading.readabilityHandler = { handle in
             let chunk = handle.availableData
-            if !chunk.isEmpty { errBuf.append(chunk) }
+            if !chunk.isEmpty { buf.append(chunk) }
         }
         try task.run()
         task.waitUntilExit()
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        let tail = errPipe.fileHandleForReading.readDataToEndOfFile()
-        if !tail.isEmpty { errBuf.append(tail) }
-        guard task.terminationStatus == 0 else {
+        pipe.fileHandleForReading.readabilityHandler = nil
+        let tail = pipe.fileHandleForReading.readDataToEndOfFile()
+        if !tail.isEmpty { buf.append(tail) }
+        return (task.terminationStatus, buf.text())
+    }
+    static func run(_ command: String, _ arguments: [String]) throws {
+        let (status, output) = try execute(command, arguments, mergeOutput: false)
+        guard status == 0 else {
             let tool = URL(fileURLWithPath: command).lastPathComponent
-            let detail = errBuf.firstLine()
+            let detail =
+                output
+                .split(whereSeparator: \.isNewline)
+                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty }
+                .map { String($0.prefix(140)) } ?? ""
             throw Problem(detail.isEmpty ? "\(tool) rejected the operation" : "\(tool) rejected: \(detail)")
         }
+    }
+    static func syspolicyIssues(from output: String) -> [String] {
+        let separator = "---------------------------------------------------------------"
+        let parts = output.components(separatedBy: separator)
+        guard parts.count >= 2 else { return [] }
+        var titles = [String]()
+        for section in parts.dropFirst() {
+            for rawLine in section.split(whereSeparator: \.isNewline) {
+                let line = String(rawLine)
+                guard !line.isEmpty, line.first != " ", line.first != "\t" else { continue }
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { titles.append(trimmed) }
+            }
+        }
+        return titles
+    }
+    static func onlyUnstapledNotaryTicket(_ output: String) -> Bool {
+        let issues = syspolicyIssues(from: output)
+        return !issues.isEmpty && issues.allSatisfy { $0 == "Notary Ticket Missing" }
     }
     static func hash(_ data: Data, _ r: Release, _ key: String) throws {
         guard data.count > 0, data.count <= limit, r.size == 0 || r.size == data.count else {
@@ -172,7 +207,13 @@ enum Verification {
             "/usr/bin/codesign",
             ["--verify", "--strict", "--test-requirement", "=anchor apple generic and notarized", destination.path])
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", destination.path])
-        try run("/usr/bin/syspolicy_check", ["distribution", destination.path])
+        let (policyStatus, policyOutput) = try execute(
+            "/usr/bin/syspolicy_check", ["distribution", destination.path], mergeOutput: true)
+        if policyStatus != 0 && !onlyUnstapledNotaryTicket(policyOutput) {
+            let issues = syspolicyIssues(from: policyOutput).filter { $0 != "Notary Ticket Missing" }
+            let detail = issues.first ?? "distribution check failed (\(policyStatus))"
+            throw Problem("syspolicy_check rejected: \(detail)")
+        }
     }
 }
 
@@ -188,16 +229,10 @@ private final class LockedBuffer: @unchecked Sendable {
         }
         lock.unlock()
     }
-    func firstLine() -> String {
+    func text() -> String {
         lock.lock()
         let raw = data
         lock.unlock()
-        guard let text = String(data: raw, encoding: .utf8) else { return "" }
-        return
-            text
-            .split(whereSeparator: \.isNewline)
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty }
-            .map { String($0.prefix(140)) } ?? ""
+        return String(decoding: raw, as: UTF8.self)
     }
 }

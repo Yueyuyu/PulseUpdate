@@ -223,4 +223,32 @@ private func fixture(_ u: URL, _ version: String) throws {
         covered += ranges[i].1 - ranges[i].0 + 1
     }
     #expect(covered == 260_658_476)
+
+    // syspolicy_check parser tolerates only unstapled inner-app ticket when DMG notarization already passed
+    let notaryOnly = """
+        Only one signature found in file:///tmp/Antigravity.app, skipping dual signature check
+        App has failed one or more pre-distribution checks.
+        ---------------------------------------------------------------
+        Notary Ticket Missing
+            File: Antigravity.app
+            Severity: Fatal
+            Full Error: A Notarization ticket is not stapled to this application.
+        ---------------------------------------------------------------
+        """
+    #expect(Verification.syspolicyIssues(from: notaryOnly) == ["Notary Ticket Missing"])
+    #expect(Verification.onlyUnstapledNotaryTicket(notaryOnly))
+
+    let mixedError = """
+        App has failed one or more pre-distribution checks.
+        ---------------------------------------------------------------
+        Notary Ticket Missing
+            Severity: Fatal
+        Hardened Runtime Missing
+            Severity: Fatal
+        ---------------------------------------------------------------
+        """
+    #expect(
+        Verification.syspolicyIssues(from: mixedError) == ["Notary Ticket Missing", "Hardened Runtime Missing"])
+    #expect(!Verification.onlyUnstapledNotaryTicket(mixedError))
+    #expect(!Verification.onlyUnstapledNotaryTicket("unexpected error output"))
 }

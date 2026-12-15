@@ -78,25 +78,33 @@ private final class RangeProgressTracker: @unchecked Sendable {
     private let startedAt = Date()
     private let progress: @Sendable (Double) -> Void
     private let status: @Sendable (String) -> Void
-    private var written: Int64 = 0
+    private var chunkWritten: [Int64]
     private var lastReport = Date.distantPast
     private var lastFraction: Double = -1
 
     init(
         total: Int64,
+        chunks: Int,
         progress: @escaping @Sendable (Double) -> Void,
         status: @escaping @Sendable (String) -> Void
     ) {
         self.total = total
+        self.chunkWritten = Array(repeating: 0, count: chunks)
         self.progress = progress
         self.status = status
     }
 
-    func add(_ bytes: Int64) {
+    func resetChunk(_ index: Int) {
+        lock.lock()
+        if chunkWritten.indices.contains(index) { chunkWritten[index] = 0 }
+        lock.unlock()
+    }
+
+    func update(chunk index: Int, written: Int64) {
         let now = Date()
         lock.lock()
-        written += bytes
-        let current = written
+        if chunkWritten.indices.contains(index) { chunkWritten[index] = written }
+        let current = chunkWritten.reduce(0, +)
         let fraction = total > 0 ? min(1.0, Double(current) / Double(total)) : 0
         let shouldEmit =
             now.timeIntervalSince(lastReport) >= 0.12
@@ -119,12 +127,13 @@ private final class RangeProgressTracker: @unchecked Sendable {
     func totalWritten() -> Int64 {
         lock.lock()
         defer { lock.unlock() }
-        return written
+        return chunkWritten.reduce(0, +)
     }
 }
 
 private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
+    private let chunkIndex: Int
     private let fd: Int32
     private let startOffset: Int64
     private let expectedLength: Int64
@@ -138,6 +147,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
     private var writeError: Error?
 
     init(
+        chunkIndex: Int,
         fd: Int32,
         startOffset: Int64,
         expectedLength: Int64,
@@ -145,6 +155,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
         expectedURL: URL,
         tracker: RangeProgressTracker
     ) {
+        self.chunkIndex = chunkIndex
         self.fd = fd
         self.startOffset = startOffset
         self.expectedLength = expectedLength
@@ -242,7 +253,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
             lock.lock()
             bytesWritten = nextTotal
             lock.unlock()
-            tracker.add(Int64(data.count))
+            tracker.update(chunk: chunkIndex, written: nextTotal)
         } catch {
             lock.lock()
             writeError = error
@@ -353,15 +364,31 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         guard fd >= 0 else { throw Problem("Cannot create download target") }
         defer { Darwin.close(fd) }
         guard Darwin.ftruncate(fd, off_t(total)) == 0 else { throw Problem("Cannot size download target") }
-        let tracker = RangeProgressTracker(total: total, progress: progress, status: status)
+        let tracker = RangeProgressTracker(total: total, chunks: ranges.count, progress: progress, status: status)
         try await withThrowingTaskGroup(of: Void.self) { group in
-            for (start, end) in ranges {
+            for (index, (start, end)) in ranges.enumerated() {
                 let length = end - start + 1
-                let worker = RangeChunkWorker(
-                    fd: fd, startOffset: start, expectedLength: length,
-                    allowHTTPSRedirects: allowHTTPSRedirects, expectedURL: finalURL, tracker: tracker)
                 group.addTask {
-                    try await worker.run(url: finalURL, configuration: configuration)
+                    var lastErr: Error?
+                    for attempt in 0..<2 {
+                        if attempt > 0 {
+                            tracker.resetChunk(index)
+                            try await Task.sleep(for: .milliseconds(300))
+                        }
+                        let worker = RangeChunkWorker(
+                            chunkIndex: index, fd: fd, startOffset: start, expectedLength: length,
+                            allowHTTPSRedirects: self.allowHTTPSRedirects, expectedURL: finalURL, tracker: tracker)
+                        do {
+                            try await worker.run(url: finalURL, configuration: configuration)
+                            return
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            if Task.isCancelled { throw CancellationError() }
+                            lastErr = error
+                        }
+                    }
+                    throw lastErr ?? Problem("Range chunk failed")
                 }
             }
             try await group.waitForAll()
