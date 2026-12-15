@@ -58,7 +58,7 @@ extension WindowController {
 
             func shotPopover(_ name: String) async throws {
                 let popWin = VerificationWindow(
-                    contentRect: NSRect(x: 0, y: 0, width: 332, height: 420),
+                    contentRect: NSRect(x: 0, y: 0, width: 356, height: 420),
                     styleMask: [.borderless],
                     backing: .buffered,
                     defer: false
@@ -71,7 +71,7 @@ extension WindowController {
                 popWin.appearance = NSAppearance(named: m.night ? .darkAqua : .aqua)
                 let fitting = host.fittingSize
                 let height = max(180, min(520, Int(ceil(fitting.height))))
-                popWin.setFrame(NSRect(x: 0, y: 0, width: 332, height: height), display: true)
+                popWin.setFrame(NSRect(x: 0, y: 0, width: 356, height: height), display: true)
                 popWin.order(.below, relativeTo: 0)
                 try await Task.sleep(for: .milliseconds(180))
                 guard let v = popWin.contentView,
@@ -83,7 +83,7 @@ extension WindowController {
                 }
                 try png.write(to: dir.appendingPathComponent(name + ".png"))
                 popWin.orderOut(nil)
-                print("PASS", name, 332, height, png.count)
+                print("PASS", name, 356, height, png.count)
             }
 
             // 1. Library (narrow + wide split with non-comparable/warning app if present)
@@ -170,7 +170,39 @@ extension WindowController {
             try await shot("IntroStep3")
             m.step = 0
 
-            // 7. AppIcon previews (hero 512px + multi-size contact sheet on light/dark)
+            // 7. Subscription Catalog Picker preview (Light & Dark)
+            func shotPicker(_ name: String) async throws {
+                let win = VerificationWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 368, height: 420),
+                    styleMask: [.borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                let host = NSHostingView(
+                    rootView: SubscriptionCatalogPopover(onClose: {}).environmentObject(m))
+                win.contentView = host
+                win.appearance = NSAppearance(named: m.night ? .darkAqua : .aqua)
+                win.setFrame(NSRect(x: 0, y: 0, width: 368, height: 420), display: true)
+                win.order(.below, relativeTo: 0)
+                try await Task.sleep(for: .milliseconds(200))
+                guard let v = win.contentView,
+                    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)
+                else { throw Problem("\(name): cannot capture picker") }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]), png.count > 4000 else {
+                    throw Problem("\(name): empty picker render")
+                }
+                try png.write(to: dir.appendingPathComponent(name + ".png"))
+                win.orderOut(nil)
+                print("PASS", name, 368, 420, png.count)
+            }
+            m.config.appearance = "light"
+            try await shotPicker("SubscriptionPickerLight")
+            m.config.appearance = "dark"
+            try await shotPicker("SubscriptionPickerDark")
+            m.config.appearance = "light"
+
+            // 8. AppIcon previews (hero 512px + multi-size contact sheet on light/dark)
             try Gallery.png(
                 RadarMark().padding(23),
                 size: CGSize(width: 256, height: 256),

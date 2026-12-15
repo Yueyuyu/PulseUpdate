@@ -3,8 +3,8 @@ import Foundation
 import Security
 
 enum Verification {
-    static let limit: Int64 = 1_500_000_000
-    static let expanded: Int64 = 5_000_000_000
+    static let limit: Int64 = 4_000_000_000
+    static let expanded: Int64 = 10_000_000_000
     static func run(_ command: String, _ arguments: [String]) throws {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: command)

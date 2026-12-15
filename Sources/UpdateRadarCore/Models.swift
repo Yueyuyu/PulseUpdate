@@ -64,9 +64,58 @@ package struct App: Codable, Identifiable, Sendable {
     package var name: String, bundle: String, path: String, version: String
     package var build = "", team = "", arch = "", component = "", identity = "", publicKey = ""
     package var owner: Owner = .unknown
-    package var feed = "", channel = "", github = "", sparkle = ""
+    package var feed = "", channel = "", github = "", sparkle = "", packageName = ""
     package var id: String { path.isEmpty ? "watch:" + bundle : path }
     package var installed: Bool { !path.isEmpty }
+
+    package init(
+        name: String, bundle: String, path: String, version: String, build: String = "", team: String = "",
+        arch: String = "", component: String = "", identity: String = "", publicKey: String = "",
+        owner: Owner = .unknown, feed: String = "", channel: String = "", github: String = "", sparkle: String = "",
+        packageName: String = ""
+    ) {
+        self.name = name
+        self.bundle = bundle
+        self.path = path
+        self.version = version
+        self.build = build
+        self.team = team
+        self.arch = arch
+        self.component = component
+        self.identity = identity
+        self.publicKey = publicKey
+        self.owner = owner
+        self.feed = feed
+        self.channel = channel
+        self.github = github
+        self.sparkle = sparkle
+        self.packageName = packageName
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case name, bundle, path, version, build, team, arch, component, identity, publicKey, owner, feed, channel,
+            github, sparkle, packageName
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        bundle = try c.decode(String.self, forKey: .bundle)
+        path = try c.decode(String.self, forKey: .path)
+        version = try c.decode(String.self, forKey: .version)
+        build = try c.decodeIfPresent(String.self, forKey: .build) ?? ""
+        team = try c.decodeIfPresent(String.self, forKey: .team) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        component = try c.decodeIfPresent(String.self, forKey: .component) ?? ""
+        identity = try c.decodeIfPresent(String.self, forKey: .identity) ?? ""
+        publicKey = try c.decodeIfPresent(String.self, forKey: .publicKey) ?? ""
+        owner = try c.decodeIfPresent(Owner.self, forKey: .owner) ?? .unknown
+        feed = try c.decodeIfPresent(String.self, forKey: .feed) ?? ""
+        channel = try c.decodeIfPresent(String.self, forKey: .channel) ?? ""
+        github = try c.decodeIfPresent(String.self, forKey: .github) ?? ""
+        sparkle = try c.decodeIfPresent(String.self, forKey: .sparkle) ?? ""
+        packageName = try c.decodeIfPresent(String.self, forKey: .packageName) ?? ""
+    }
 }
 
 package struct Policy: Codable, Sendable, Equatable {
@@ -119,9 +168,78 @@ package struct Settings: Codable, Sendable {
 }
 package struct Release: Codable, Sendable {
     package var version: String, build = "", notes = "", url = "", sha256 = "", sha512 = "", ed = "", minOS = "",
-        date = ""
+        date = "", trackId = ""
     package var size: Int64 = 0, phased = false, security = false, compatible = true
     package var key: String { version + (build.isEmpty ? "" : "#" + build) }
+
+    package init(
+        version: String, build: String = "", notes: String = "", url: String = "", sha256: String = "",
+        sha512: String = "", ed: String = "", minOS: String = "", date: String = "", trackId: String = "",
+        size: Int64 = 0, phased: Bool = false, security: Bool = false, compatible: Bool = true
+    ) {
+        self.version = version
+        self.build = build
+        self.notes = notes
+        self.url = url
+        self.sha256 = sha256
+        self.sha512 = sha512
+        self.ed = ed
+        self.minOS = minOS
+        self.date = date
+        self.trackId = trackId
+        self.size = size
+        self.phased = phased
+        self.security = security
+        self.compatible = compatible
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case version, build, notes, url, sha256, sha512, ed, minOS, date, trackId, size, phased, security,
+            compatible
+    }
+
+    package init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        build = try c.decodeIfPresent(String.self, forKey: .build) ?? ""
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256) ?? ""
+        sha512 = try c.decodeIfPresent(String.self, forKey: .sha512) ?? ""
+        ed = try c.decodeIfPresent(String.self, forKey: .ed) ?? ""
+        minOS = try c.decodeIfPresent(String.self, forKey: .minOS) ?? ""
+        date = try c.decodeIfPresent(String.self, forKey: .date) ?? ""
+        trackId = try c.decodeIfPresent(String.self, forKey: .trackId) ?? ""
+        size = try c.decodeIfPresent(Int64.self, forKey: .size) ?? 0
+        phased = try c.decodeIfPresent(Bool.self, forKey: .phased) ?? false
+        security = try c.decodeIfPresent(Bool.self, forKey: .security) ?? false
+        compatible = try c.decodeIfPresent(Bool.self, forKey: .compatible) ?? true
+    }
+}
+
+package enum UpgradeMethod: Equatable, Sendable {
+    case verifiedPackage
+    case signedDirect
+    case homebrewCask(String)
+    case homebrewFormula(String)
+    case npmGlobal(String)
+    case masCLI(String)
+    case appStore
+    case manual
+
+    package var isLocalInstall: Bool {
+        switch self {
+        case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .masCLI: true
+        case .appStore, .manual: false
+        }
+    }
+
+    package var isPackageDownload: Bool {
+        switch self {
+        case .verifiedPackage, .signedDirect: true
+        default: false
+        }
+    }
 }
 package struct Evidence: Codable, Sendable {
     package var origin: String, host: String, code: String, version = "", detail = ""
@@ -139,6 +257,39 @@ package struct Finding: Codable, Identifiable, Sendable {
             !app.team.isEmpty, !r.url.isEmpty
         else { return false }
         return Catalog.trustedPackage(app, r)
+    }
+    package var upgradeMethod: UpgradeMethod {
+        guard app.installed, !outdated, reason != "custom",
+            status == .available || (app.bundle == Catalog.codex && status == .published),
+            let r = release, !r.phased
+        else { return .manual }
+        if canStage { return .verifiedPackage }
+        if app.owner == .brew, !app.packageName.isEmpty, Installer.findExecutable("brew") != nil {
+            return .homebrewCask(app.packageName)
+        }
+        if app.owner == .tool, app.bundle.hasPrefix("brew:"), Installer.findExecutable("brew") != nil {
+            let formula = String(app.bundle.dropFirst(5))
+            if formula.capture(#"^([a-z0-9@._+-]+)$"#) != nil { return .homebrewFormula(formula) }
+        }
+        if app.owner == .tool, app.bundle.hasPrefix("npm:"), Installer.findExecutable("npm") != nil {
+            let pkg = String(app.bundle.dropFirst(4))
+            if Catalog.tools[pkg] != nil { return .npmGlobal(pkg) }
+        }
+        if app.owner == .store {
+            if !r.trackId.isEmpty, Installer.findExecutable("mas") != nil { return .masCLI(r.trackId) }
+            return .appStore
+        }
+        if [.independent, .vendor, .helper].contains(app.owner), !app.team.isEmpty,
+            let u = URL(string: r.url), HTTP.permitted(u),
+            ["dmg", "zip"].contains(u.pathExtension.lowercased()),
+            Scanner.roots.contains(where: {
+                URL(fileURLWithPath: app.path).standardizedFileURL.deletingLastPathComponent().path
+                    == $0.standardizedFileURL.path
+            })
+        {
+            return .signedDirect
+        }
+        return .manual
     }
     package func alert(_ p: Policy, at now: Date) -> Bool {
         guard !outdated, let r = release, [.available, .published].contains(status), !p.paused, !p.locked,

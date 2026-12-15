@@ -897,6 +897,7 @@ struct EmptyStateView: View {
     let title: String
     let subtitle: String
     var actionTitle: String = ""
+    var actionIcon: String = "arrow.clockwise"
     var action: (() -> Void)? = nil
 
     var body: some View {
@@ -919,7 +920,7 @@ struct EmptyStateView: View {
                 .frame(maxWidth: 340)
                 .fixedSize(horizontal: false, vertical: true)
             if !actionTitle.isEmpty, let action {
-                PulseButton(ink: ink, title: actionTitle, icon: "arrow.clockwise", kind: .primary, action: action)
+                PulseButton(ink: ink, title: actionTitle, icon: actionIcon, kind: .primary, action: action)
                     .padding(.top, 4)
             }
         }

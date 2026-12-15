@@ -48,13 +48,22 @@ enum Parser {
                 text.capture(#"(?is)>\s*Antigravity CLI\s*</h[1-6]>.{0,1000}?>\s*v(\d+\.\d+\.\d+)\s*<"#))
         case "antigravity":
             let arch = Catalog.silicon ? "arm" : "x64"
-            return try release(
-                text.capture(
-                    #"https://storage\.googleapis\.com/antigravity-public/antigravity-hub/(\d+\.\d+\.\d+)-\d+/darwin-"#
-                        + arch + "/Antigravity.dmg"))
+            let pattern =
+                #"(https://storage\.googleapis\.com/antigravity-public/antigravity-hub/(\d+\.\d+\.\d+)-\d+/darwin-"#
+                + arch + #"/Antigravity\.dmg)"#
+            var r = try release(text.capture(pattern, group: 2))
+            r.url = text.capture(pattern, group: 1) ?? ""
+            return r
         case "qqmusic":
             return try release(text.capture(#""ID":2,"Ftype":2,"Ftitle":"Mac","Fversion":"最新版:\s*([0-9.]+)""#))
-        case "wechat": return try release(text.capture(#"/Mac/WeChatMac_([0-9.]+)\.dmg"#))
+        case "wechat":
+            var r = try release(text.capture(#"/Mac/WeChatMac_([0-9.]+)\.dmg"#))
+            if let link = text.capture(#"(https://[^"'\s<>]+/Mac/WeChatMac_[0-9.]+\.dmg)"#),
+                let u = URL(string: link), HTTP.permitted(u)
+            {
+                r.url = link
+            }
+            return r
         case "redirect_header":
             return try release(text.capture(#"(?:^|[-_v])([0-9]+(?:\.[0-9]+){1,6})\.(?:zip|dmg)$"#))
         case "regex_page":
@@ -77,6 +86,43 @@ enum Parser {
                 var r = try release(v)
                 r.date = value["published_at"] as? String ?? ""
                 r.notes = String((value["body"] as? String ?? "").prefix(6000))
+                if let assets = value["assets"] as? [Map] {
+                    let candidates = assets.compactMap { asset -> (String, String, Int64)? in
+                        guard let name = asset["name"] as? String,
+                            let link = asset["browser_download_url"] as? String,
+                            let u = URL(string: link), HTTP.permitted(u),
+                            ["dmg", "zip"].contains(u.pathExtension.lowercased())
+                        else { return nil }
+                        let lower = name.lowercased()
+                        guard !lower.contains("windows"), !lower.contains("win32"), !lower.contains("linux"),
+                            !lower.contains("android"), !lower.contains("ios"), !lower.contains("blockmap")
+                        else { return nil }
+                        let size = (asset["size"] as? NSNumber)?.int64Value ?? 0
+                        return (lower, link, size)
+                    }
+                    let preferred: (String, String, Int64)? =
+                        if Catalog.silicon {
+                            candidates.first { $0.0.contains("arm64") || $0.0.contains("aarch64") }
+                                ?? candidates.first { $0.0.contains("universal") }
+                                ?? candidates.first {
+                                    $0.0.hasSuffix(".dmg") && !$0.0.contains("x64") && !$0.0.contains("amd64")
+                                        && !$0.0.contains("intel")
+                                }
+                        } else {
+                            candidates.first {
+                                $0.0.contains("x64") || $0.0.contains("x86_64") || $0.0.contains("amd64")
+                                    || $0.0.contains("intel")
+                            }
+                                ?? candidates.first { $0.0.contains("universal") }
+                                ?? candidates.first {
+                                    $0.0.hasSuffix(".dmg") && !$0.0.contains("arm64") && !$0.0.contains("aarch64")
+                                }
+                        }
+                    if let best = preferred {
+                        r.url = best.1
+                        r.size = best.2
+                    }
+                }
                 versions.append(r)
             }
             versions.sort { $0.version.compared(to: $1.version) == .orderedDescending }
@@ -94,6 +140,7 @@ enum Parser {
             var r = try release(item["version"] as? String)
             r.minOS = item["minimumOsVersion"] as? String ?? ""
             r.date = item["currentVersionReleaseDate"] as? String ?? ""
+            if let tid = item["trackId"] as? NSNumber { r.trackId = tid.stringValue }
             if let link = item["trackViewUrl"] as? String, URL(string: link)?.host == "apps.apple.com" {
                 r.url = link
             }
@@ -107,18 +154,42 @@ enum Parser {
         case "lark":
             let versions = json["versions"] as? Map
             let entry = versions?[Catalog.silicon ? "MacOS_m1" : "MacOS"] as? Map
-            return try release(
-                (entry?["download_link"] as? String)?.capture(#"Feishu-darwin_(?:arm64|x64)-([0-9.]+)-signed\.dmg"#)
-            )
+            let link = entry?["download_link"] as? String ?? ""
+            var r = try release(link.capture(#"Feishu-darwin_(?:arm64|x64)-([0-9.]+)-signed\.dmg"#))
+            if let u = URL(string: link), HTTP.permitted(u) { r.url = link }
+            return r
         case "meeting":
-            let raw = try release((json["info-list"] as? [Map])?.first?["version"] as? String)
+            let first = (json["info-list"] as? [Map])?.first
+            let raw = try release(first?["version"] as? String)
             let parts = raw.version.split(separator: ".")
-            return parts.count == 4
+            var r =
+                parts.count == 4
                 ? Release(version: parts.prefix(3).joined(separator: "."), build: String(parts[3])) : raw
-        case "chrome": return try release((json["versions"] as? [Map])?.first?["version"] as? String)
+            if let link = first?["url"] as? String, let u = URL(string: link), HTTP.permitted(u),
+                ["dmg", "zip"].contains(u.pathExtension.lowercased())
+            {
+                r.url = link
+            }
+            return r
+        case "chrome":
+            var r = try release((json["versions"] as? [Map])?.first?["version"] as? String)
+            r.url = "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg"
+            return r
         case "npm": return try release(json["version"] as? String)
         case "brew": return try release((json["versions"] as? Map)?["stable"] as? String)
-        case "jetbrains": return try release((json.values.first as? [Map])?.first?["version"] as? String)
+        case "jetbrains":
+            let entry = (json.values.first as? [Map])?.first
+            var r = try release(entry?["version"] as? String)
+            r.date = entry?["date"] as? String ?? ""
+            let downloads = entry?["downloads"] as? Map
+            let mac = (downloads?[Catalog.silicon ? "macM1" : "mac"] ?? downloads?["mac"]) as? Map
+            if let link = mac?["link"] as? String, let u = URL(string: link), HTTP.permitted(u),
+                ["dmg", "zip"].contains(u.pathExtension.lowercased())
+            {
+                r.url = link
+                r.size = (mac?["size"] as? NSNumber)?.int64Value ?? 0
+            }
+            return r
         case "json_path":
             var curr: Any? = object
             for k in probe.field.split(separator: ".") {

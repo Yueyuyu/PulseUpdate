@@ -200,7 +200,7 @@ struct MenuBarPopover: View {
             .padding(.vertical, 9)
             .background(c.surface)
         }
-        .frame(width: 332)
+        .frame(width: 356)
         .fixedSize(horizontal: false, vertical: true)
         .background(c.canvas)
         .foregroundStyle(c.text)
@@ -261,9 +261,9 @@ private struct PopoverAppRow: View {
 
                 Spacer(minLength: 4)
 
-                if f.canStage {
+                if f.upgradeMethod.isLocalInstall {
                     SemanticPill(
-                        text: m.t("可核验", "Verify"),
+                        text: m.t("可更新", "Update"),
                         foreground: c.verified,
                         background: c.verifiedSoft
                     )

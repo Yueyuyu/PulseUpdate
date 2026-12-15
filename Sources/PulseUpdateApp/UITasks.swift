@@ -3,39 +3,128 @@ import SwiftUI
 import UpdateRadarCore
 
 extension Desk {
+    func startUpgrade(_ f: Finding, autoPrompt: Bool = true) {
+        guard !testing else { return }
+        if let staged = stagedBackup(for: f) {
+            requestInstall(staged)
+            return
+        }
+        switch f.upgradeMethod {
+        case .appStore:
+            openAppStoreUpdates()
+        case .manual:
+            inspect(f.id)
+        default:
+            if autoPrompt && f.upgradeMethod.isPackageDownload {
+                autoPromptIds.insert(f.id)
+            }
+            enqueue([f])
+        }
+    }
+
+    func upgradeAllLocal() {
+        guard !testing else { return }
+        let targets = updates.filter { $0.upgradeMethod.isLocalInstall && stagedBackup(for: $0) == nil }
+        guard !targets.isEmpty else {
+            if let firstStaged = updates.compactMap({ stagedBackup(for: $0) }).first {
+                requestInstall(firstStaged)
+            }
+            return
+        }
+        enqueue(targets)
+    }
+
+    func requestInstall(_ b: Backup) {
+        guard !testing, !installing, active == nil else { return }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
+            .filter { $0.bundleURL?.path == b.app.path }
+        if running.isEmpty {
+            pendingInstall = b
+        } else {
+            Task {
+                for app in running { _ = app.terminate() }
+                for _ in 0..<20 {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    let alive = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
+                        .contains { $0.bundleURL?.path == b.app.path && !$0.isTerminated }
+                    if !alive {
+                        pendingInstall = b
+                        return
+                    }
+                }
+                message(t("请先手动退出 \(b.app.name)，再点击立即安装", "Quit \(b.app.name) first, then click Install"))
+            }
+        }
+    }
+
     func enqueue(_ list: [Finding]) {
         guard !testing else { return }
-        for f in list where f.canStage && active != f.id && !queue.contains(where: { $0.id == f.id }) {
+        for f in list
+        where f.upgradeMethod.isLocalInstall && active != f.id && !queue.contains(where: { $0.id == f.id }) {
             paused.remove(f.id)
             outcomes[f.id] = nil
             queue.append(f)
         }
         advance()
     }
+
     func advance() {
         guard active == nil, !installing, !queue.isEmpty else { return }
         let f = queue.removeFirst()
         active = f.id
         stageProgress = 0
+        activeStatus =
+            f.upgradeMethod.isPackageDownload
+            ? t("正在从官方渠道下载并校验签名…", "Downloading & verifying official package…")
+            : t("正在本地执行官方包管理器更新…", "Running local package manager update…")
         download = Task {
             defer {
                 active = nil
+                activeStatus = ""
                 advance()
             }
             await save?.value
             do {
                 try Task.checkCancellation()
-                let b = try await Installer.prepare(f, home) { [self] progress in
-                    Task { @MainActor in
-                        if self.active == f.id, progress - self.stageProgress > 0.005 {
-                            self.stageProgress = progress
+                if f.upgradeMethod.isPackageDownload {
+                    let b = try await Installer.prepare(f, home, allowSignedDirect: true) { [self] progress in
+                        Task { @MainActor in
+                            if self.active == f.id, progress - self.stageProgress > 0.005 {
+                                self.stageProgress = progress
+                            }
                         }
                     }
+                    vault.removeAll { $0.id == b.id }
+                    vault.insert(b, at: 0)
+                    outcomes[f.id] = t("已通过官方签名核验，等待确认安装", "Verified via Apple signature. Ready to install.")
+                    if autoPromptIds.remove(f.id) != nil {
+                        let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
+                            .contains { $0.bundleURL?.path == b.app.path }
+                        if !running {
+                            pendingInstall = b
+                        } else {
+                            message(
+                                t("\(f.app.name) 已核验就绪，请点击「退出并安装」", "\(f.app.name) verified. Click Quit & Install.")
+                            )
+                        }
+                    }
+                } else {
+                    try await Installer.upgradePackageManager(f, home) { [self] line in
+                        Task { @MainActor in
+                            if self.active == f.id { self.activeStatus = line }
+                        }
+                    }
+                    outcomes[f.id] = nil
+                    refresh(online: false)
+                    message(
+                        t(
+                            "\(f.app.name) 已本地更新完成",
+                            "\(f.app.name) updated locally"
+                        )
+                    )
                 }
-                vault.removeAll { $0.id == b.id }
-                vault.insert(b, at: 0)
-                outcomes[f.id] = t("已核验，等待确认", "Verified. Awaiting confirmation.")
             } catch {
+                autoPromptIds.remove(f.id)
                 outcomes[f.id] =
                     Task.isCancelled
                     ? (paused.contains(f.id)
@@ -44,11 +133,14 @@ extension Desk {
             }
         }
     }
+
     func cancel(_ key: String, pause: Bool) {
+        autoPromptIds.remove(key)
         if pause { paused.insert(key) } else { paused.remove(key) }
         if key == active { download?.cancel() }
         queue.removeAll { $0.id == key }
     }
+
     func confirm(_ b: Backup, _ release: Finding? = nil, restore: Bool = false) {
         guard !testing, !installing, active == nil else { return }
         installing = true
@@ -63,13 +155,18 @@ extension Desk {
                 outcomes[b.app.path] = nil
                 vault = try await Installer.backups(home)
                 refresh(online: false)
-                message(t("已切换，等待启动验证", "Replaced. Launch not yet verified."))
+                message(
+                    restore
+                        ? t("已恢复旧版应用包", "Previous app bundle restored")
+                        : t("已安装新版，旧包已保留在「备份与恢复」", "Installed. Previous version kept in Backups.")
+                )
             } catch {
                 fail(error)
                 vault = (try? await Installer.backups(home)) ?? vault
             }
         }
     }
+
     func launch(_ b: Backup) {
         guard !testing else { return }
         let config = NSWorkspace.OpenConfiguration()
@@ -92,25 +189,16 @@ extension Desk {
     }
 }
 
+// MARK: - Backups & Recovery Vault View (Zero overlap with Updates Center)
+
 struct TaskList: View {
     @EnvironmentObject var m: Desk
-    @LocalState private var action = ""
-    @LocalState private var selected: Backup?
     @LocalState private var cleanup = Set<String>()
-    @LocalState private var batch = [Finding]()
+    @LocalState private var confirmDelete = false
 
-    private var toStage: [Finding] {
-        m.updates.filter { f in
-            f.canStage
-                && !m.vault.contains {
-                    $0.state == "staged" && $0.app.path == f.id && $0.replacement.version == f.release?.version
-                }
-        }
-    }
-
-    private var externalUpdates: [Finding] {
-        m.updates.filter { !$0.canStage }
-    }
+    private var stagedVault: [Backup] { m.vault.filter { $0.state == "staged" } }
+    private var historyVault: [Backup] { m.vault.filter { $0.state != "staged" } }
+    private var totalBytes: Int64 { m.vault.reduce(0) { $0 + $1.bytes } }
 
     private var expired: Set<String> {
         var used: Int64 = 0
@@ -129,165 +217,109 @@ struct TaskList: View {
     var body: some View {
         let c = m.ink
         LazyVStack(alignment: .leading, spacing: 18) {
-            if !m.vault.isEmpty || !toStage.isEmpty {
-                safetyPipelineStrip
+            safetyPipelineStrip
+
+            // Live active download/upgrade card if running
+            if let activeId = m.active, let activeFinding = m.apps.first(where: { $0.id == activeId }) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(m.t("正在进行", "In progress"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(c.text)
+                    activeCard(activeFinding)
+                }
             }
 
-            if !m.vault.isEmpty {
+            // Staged verified packages awaiting confirmation
+            if !stagedVault.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(m.t("已核验的安装包与备份", "Verified packages & backups"))
+                    HStack(spacing: 7) {
+                        Text(m.t("已核验 · 待安装", "Verified & ready to install"))
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(c.text)
+                        SemanticPill(
+                            text: "\(stagedVault.count)", foreground: c.verified, background: c.verifiedSoft)
+                    }
+                    ForEach(stagedVault) { b in backupCard(b) }
+                }
+            }
+
+            // Installed / Restored rollback backups
+            if !historyVault.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        HStack(spacing: 8) {
+                            Text(m.t("可回滚的旧版应用包", "Rollback backups"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(c.text)
+                            Text(ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file))
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                                .foregroundStyle(c.secondary)
+                        }
                         Spacer()
                         if !expired.isEmpty {
                             PulseButton(
                                 ink: c,
-                                title: m.t("清理过期备份", "Review old backups"),
+                                title: m.t("清理过期备份", "Clean expired"),
                                 icon: "trash",
                                 kind: .danger,
                                 size: .small
                             ) {
                                 cleanup = expired
-                                action = "delete"
+                                confirmDelete = true
                             }
                         }
                     }
-                    ForEach(m.vault) { b in backupCard(b) }
+                    ForEach(historyVault) { b in backupCard(b) }
                 }
             }
 
-            if !toStage.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        HStack(spacing: 7) {
-                            Text(m.t("可下载核验", "Ready to verify"))
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(c.text)
-                            SemanticPill(
-                                text: "\(toStage.count)",
-                                foreground: c.verified,
-                                background: c.verifiedSoft
-                            )
-                        }
-                        Spacer()
-                        PulseButton(
-                            ink: c,
-                            title: m.t("批量下载核验", "Verify all"),
-                            icon: "arrow.down.circle",
-                            kind: .primary,
-                            size: .small,
-                            disabled: m.active != nil || m.installing
-                        ) {
-                            batch = toStage
-                            action = "download"
-                        }
-                    }
-                    ForEach(toStage) { f in transferCard(f) }
-                }
-            }
-
-            if !externalUpdates.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text(m.t("通过原渠道处理", "Use original channel"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(c.text)
-                        Spacer()
-                        Text(
-                            m.t(
-                                "App Store、Homebrew 与受管理应用不接管替换",
-                                "Managed and store channels stay on their native updater")
-                        )
-                        .font(.system(size: 12))
-                        .foregroundStyle(c.tertiary)
-                    }
-                    VStack(spacing: 0) {
-                        ForEach(Array(externalUpdates.enumerated()), id: \.element.id) { index, f in
-                            AppRow(f: f)
-                            if index < externalUpdates.count - 1 {
-                                Rectangle().fill(c.line).frame(height: 1).padding(.leading, 64)
-                            }
-                        }
-                    }
-                    .background(c.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(c.hairline, lineWidth: 1)
-                    )
-                    .shadow(color: c.cardShadow, radius: 5, y: 2)
-                }
-            }
-
-            if m.updates.isEmpty && m.vault.isEmpty {
+            if m.vault.isEmpty && m.active == nil && m.queue.isEmpty {
                 EmptyStateView(
                     ink: c,
-                    icon: "checkmark.shield",
-                    title: m.t("没有待处理更新任务", "No pending tasks"),
+                    icon: "archivebox",
+                    title: m.t("尚无暂存包或旧版备份", "No staged packages or backups"),
                     subtitle: m.t(
-                        "完成在线检查后，可核验的独立安装包与历史回滚备份将在此统一调度。",
-                        "Verified downloads and rollback backups are managed here after checking.")
-                )
+                        "在「更新中心」点击更新后，已通过签名核验的新包和替换留存的旧版应用包将统一托管在这里，随时可一键回滚或清理空间。",
+                        "Verified downloads and rollback copies created from Updates appear here for one-click restore or cleanup."
+                    ),
+                    actionTitle: m.t("前往更新中心", "Go to Updates"),
+                    actionIcon: "arrow.down.circle"
+                ) {
+                    m.go(.overview)
+                }
             }
         }
         .alert(
-            m.t("确认操作", "Confirm"),
-            isPresented: Binding(get: { !action.isEmpty }, set: { if !$0 { action = "" } }),
-            presenting: action
-        ) { kind in
+            m.t("确认删除备份", "Delete backups"),
+            isPresented: $confirmDelete
+        ) {
             Button(m.t("取消", "Cancel"), role: .cancel) {}
-            Button(m.t("确认", "Confirm"), role: kind == "delete" ? .destructive : nil) {
-                if kind == "download" { m.enqueue(batch) }
-                if kind == "delete" { remove() }
-                if let b = selected, kind == "apply" || kind == "restore" {
-                    m.confirm(b, m.apps.first { $0.id == b.app.path }, restore: kind == "restore")
-                }
-            }
-        } message: { kind in
-            if kind == "download" {
-                Text(
-                    batch.map { $0.app.name + "  " + ($0.release?.version ?? "") }.joined(separator: "\n")
-                        + m.t(
-                            "\n仅下载并验证，替换前将单独确认。",
-                            "\nDownload and verify only. Installation requires confirmation."
-                        )
-                )
-            } else if kind == "delete" {
-                Text(
-                    m.t("将删除选中的本地备份，无法撤销。", "Permanently remove selected backups.") + "\n"
-                        + m.vault.filter { cleanup.contains($0.id) }.map { $0.app.name + " " + $0.app.version }
-                        .joined(separator: "\n")
-                )
-            } else if let b = selected {
-                Text(
-                    b.app.path + "\n"
-                        + (kind == "restore"
-                            ? b.replacement.version + " → " + b.app.version
-                            : b.app.version + " → " + b.replacement.version)
-                        + m.t(
-                            "\n请确认这是未受管理的独立应用。仅交换应用包，无法恢复用户数据或撤销新版数据迁移。",
-                            "\nConfirm this is unmanaged. Only the app bundle changes. Data migrations cannot be reversed."
-                        )
-                )
-            }
+            Button(m.t("确认删除", "Delete"), role: .destructive) { remove() }
+        } message: {
+            Text(
+                m.t("将永久删除选中的本地应用包备份，无法撤销。", "Permanently remove selected local app bundle backups.") + "\n"
+                    + m.vault.filter { cleanup.contains($0.id) }.map { $0.app.name + " " + $0.app.version }
+                    .joined(separator: "\n")
+            )
         }
     }
 
     private var safetyPipelineStrip: some View {
         let c = m.ink
         return HStack(spacing: 0) {
-            pipelineStep(icon: "arrow.down.doc", text: m.t("下载并核验签名", "Download & verify"))
+            pipelineStep(icon: "checkmark.shield", text: m.t("官方直链与苹果签名核验", "Official download & signature check"))
             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(
                 c.tertiary
             )
             .padding(.horizontal, 10)
-            pipelineStep(icon: "power", text: m.t("确认应用正常退出", "Confirm app exit"))
+            pipelineStep(icon: "power", text: m.t("退出旧版应用", "Quit running app"))
             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(
                 c.tertiary
             )
             .padding(.horizontal, 10)
-            pipelineStep(icon: "arrow.triangle.2.circlepath", text: m.t("留存备份并原子替换", "Backup & atomic swap"))
+            pipelineStep(
+                icon: "arrow.uturn.backward.circle", text: m.t("原子替换并留存旧包回滚", "Atomic swap with rollback vault"))
             Spacer()
         }
         .padding(.horizontal, 14)
@@ -311,6 +343,42 @@ struct TaskList: View {
         }
     }
 
+    private func activeCard(_ f: Finding) -> some View {
+        let c = m.ink
+        return SurfaceCard(ink: c, padding: 14) {
+            HStack(spacing: 12) {
+                CleanAppIcon(f: f, size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(f.app.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(c.text)
+                    Text(m.activeStatus)
+                        .font(.system(size: 12))
+                        .foregroundStyle(c.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if f.upgradeMethod.isPackageDownload {
+                    PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .small) {
+                        m.cancel(f.id, pause: true)
+                    }
+                }
+                PulseButton(ink: c, title: m.t("取消", "Cancel"), kind: .ghost, size: .small) {
+                    m.cancel(f.id, pause: false)
+                }
+            }
+            if f.upgradeMethod.isPackageDownload {
+                ProgressView(value: m.stageProgress)
+                    .progressViewStyle(.linear)
+                    .tint(c.accent)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+                    .tint(c.accent)
+            }
+        }
+    }
+
     private func remove() {
         guard !m.testing else { return }
         Task {
@@ -321,91 +389,11 @@ struct TaskList: View {
         }
     }
 
-    private func transferCard(_ f: Finding) -> some View {
-        let c = m.ink
-        let isDownloading = m.active == f.id
-        let isQueued = m.queue.contains(where: { $0.id == f.id })
-
-        return SurfaceCard(ink: c, padding: 14) {
-            HStack(spacing: 12) {
-                CleanAppIcon(f: f, size: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(f.app.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(c.text)
-                    HStack(spacing: 6) {
-                        Text(f.app.version)
-                            .foregroundStyle(c.secondary)
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(c.tertiary)
-                        Text(f.release?.version ?? "")
-                            .foregroundStyle(c.accentText)
-                            .fontWeight(.semibold)
-                    }
-                    .font(.system(size: 12.5))
-                    .monospacedDigit()
-                }
-
-                Spacer()
-
-                if isDownloading || isQueued {
-                    HStack(spacing: 6) {
-                        PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .small) {
-                            m.cancel(f.id, pause: true)
-                        }
-                        PulseButton(ink: c, title: m.t("取消", "Cancel"), kind: .ghost, size: .small) {
-                            m.cancel(f.id, pause: false)
-                        }
-                    }
-                } else {
-                    let buttonLabel =
-                        m.paused.contains(f.id)
-                        ? m.t("继续", "Resume")
-                        : (m.outcomes[f.id] == nil ? m.t("下载核验", "Verify") : m.t("重试", "Retry"))
-                    PulseButton(
-                        ink: c,
-                        title: buttonLabel,
-                        icon: m.paused.contains(f.id) ? "play.fill" : "arrow.down.circle",
-                        kind: .subtle,
-                        size: .regular
-                    ) {
-                        batch = [f]
-                        action = "download"
-                    }
-                }
-            }
-
-            if isDownloading {
-                VStack(alignment: .leading, spacing: 4) {
-                    ProgressView(value: m.stageProgress)
-                        .progressViewStyle(.linear)
-                        .tint(c.accent)
-                        .accessibilityLabel(m.t("下载进度", "Download"))
-                    HStack {
-                        Text(m.t("正在下载并校验安装包…", "Downloading and verifying…"))
-                        Spacer()
-                        Text("\(Int(m.stageProgress * 100))%")
-                            .monospacedDigit()
-                    }
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(c.secondary)
-                }
-            }
-
-            if let text = m.outcomes[f.id] {
-                Text(text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(c.secondary)
-            }
-        }
-    }
-
     private func backupStateBadge(_ state: String) -> (String, Color, Color) {
         let c = m.ink
         switch state {
         case "staged": return (m.t("已核验 · 待安装", "Verified · Ready"), c.verified, c.verifiedSoft)
-        case "installed": return (m.t("已安装 · 可回滚", "Installed · Backup"), c.accentText, c.accentSoft)
+        case "installed": return (m.t("已安装 · 可回滚", "Installed · Rollback"), c.accentText, c.accentSoft)
         case "restored": return (m.t("已恢复旧包", "Restored"), c.warning, c.warningSoft)
         default: return (state, c.secondary, c.surfaceSubtle)
         }
@@ -414,6 +402,7 @@ struct TaskList: View {
     private func backupCard(_ b: Backup) -> some View {
         let c = m.ink
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
+            .filter { $0.bundleURL?.path == b.app.path }
         let badge = backupStateBadge(b.state)
 
         return SurfaceCard(ink: c, padding: 14) {
@@ -449,50 +438,46 @@ struct TaskList: View {
             Rectangle().fill(c.line).frame(height: 1)
 
             HStack(spacing: 8) {
-                if ["installed", "staged"].contains(b.state) {
+                if b.state == "staged" {
+                    PulseButton(
+                        ink: c,
+                        title: running.isEmpty ? m.t("立即安装", "Install now") : m.t("退出并安装", "Quit & install"),
+                        icon: "checkmark.circle",
+                        kind: .primary,
+                        size: .small,
+                        disabled: m.installing || m.active != nil
+                    ) {
+                        m.requestInstall(b)
+                    }
+                } else if b.state == "installed" {
                     if running.isEmpty {
-                        let restore = b.state == "installed"
                         PulseButton(
                             ink: c,
-                            title: restore ? m.t("恢复旧包", "Restore") : m.t("确认安装", "Install"),
-                            icon: restore ? "arrow.uturn.backward" : "checkmark.circle",
-                            kind: restore ? .secondary : .primary,
-                            size: .small,
-                            disabled: m.installing || m.active != nil
-                        ) {
-                            selected = b
-                            action = restore ? "restore" : "apply"
-                        }
-                        if restore {
-                            PulseButton(
-                                ink: c,
-                                title: m.t("后台启动并检查", "Launch & check"),
-                                icon: "play",
-                                kind: .subtle,
-                                size: .small,
-                                disabled: m.installing || m.active != nil
-                            ) {
-                                m.launch(b)
-                            }
-                        }
-                    } else {
-                        SemanticPill(
-                            text: m.t("运行中 · 等待退出", "Running · Waiting for exit"),
-                            foreground: c.warning,
-                            background: c.warningSoft,
-                            dot: true
-                        )
-                        PulseButton(
-                            ink: c,
-                            title: m.t("请求正常退出", "Request quit"),
+                            title: m.t("恢复旧包", "Restore"),
+                            icon: "arrow.uturn.backward",
                             kind: .secondary,
                             size: .small,
                             disabled: m.installing || m.active != nil
                         ) {
-                            if !m.testing {
-                                for app in running where app.bundleURL?.path == b.app.path { _ = app.terminate() }
-                            }
+                            m.pendingRestore = b
                         }
+                        PulseButton(
+                            ink: c,
+                            title: m.t("后台启动并检查", "Launch & check"),
+                            icon: "play",
+                            kind: .subtle,
+                            size: .small,
+                            disabled: m.installing || m.active != nil
+                        ) {
+                            m.launch(b)
+                        }
+                    } else {
+                        SemanticPill(
+                            text: m.t("运行中 · 退出后可回滚", "Running · Quit to restore"),
+                            foreground: c.warning,
+                            background: c.warningSoft,
+                            dot: true
+                        )
                     }
                 }
                 Spacer()
@@ -505,7 +490,7 @@ struct TaskList: View {
                         disabled: m.installing || m.active != nil
                     ) {
                         cleanup = [b.id]
-                        action = "delete"
+                        confirmDelete = true
                     }
                 }
             }

@@ -24,7 +24,7 @@ package enum Scanner {
         else { return "" }
         return (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String ?? ""
     }
-    package static func inspect(_ url: URL, brew: Set<String> = []) -> App? {
+    package static func inspect(_ url: URL, brew: [String: String] = [:]) -> App? {
         guard let info = plist(url.appendingPathComponent("Contents/Info.plist")),
             let bid = info["CFBundleIdentifier"] as? String, !bid.isEmpty
         else { return nil }
@@ -70,9 +70,15 @@ package enum Scanner {
             || fm.fileExists(atPath: url.path + "/Contents/Library/LaunchDaemons")
         {
             a.owner = .helper
-        } else if brew.contains(url.lastPathComponent) || url.resolvingSymlinksInPath().path.contains("/Caskroom/")
-        {
+        } else if let cask = brew[url.lastPathComponent] {
             a.owner = .brew
+            a.packageName = cask
+        } else if url.resolvingSymlinksInPath().path.contains("/Caskroom/") {
+            a.owner = .brew
+            let parts = url.resolvingSymlinksInPath().pathComponents
+            if let idx = parts.firstIndex(of: "Caskroom"), parts.indices.contains(idx + 1) {
+                a.packageName = parts[idx + 1]
+            }
         } else if a.team.isEmpty {
             a.owner = .unknown
         } else if Catalog.identities[bid] == a.team {
@@ -82,15 +88,15 @@ package enum Scanner {
         }
         return a
     }
-    static func brewApps() -> Set<String> {
-        var names = Set<String>()
+    static func brewApps() -> [String: String] {
+        var names = [String: String]()
         for base in ["/opt/homebrew/Caskroom", "/usr/local/Caskroom"] {
             guard let children = try? fm.contentsOfDirectory(atPath: base) else { continue }
-            for c in children {
+            for c in children where !c.hasPrefix(".") {
                 let path = base + "/" + c
                 for v in (try? fm.contentsOfDirectory(atPath: path)) ?? [] where !v.hasPrefix(".") {
                     for file in (try? fm.contentsOfDirectory(atPath: path + "/" + v)) ?? []
-                    where file.hasSuffix(".app") { names.insert(file) }
+                    where file.hasSuffix(".app") { names[file] = c }
                 }
             }
         }

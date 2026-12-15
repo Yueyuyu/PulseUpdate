@@ -11,7 +11,7 @@ enum Page: String, CaseIterable {
         case .overview: "arrow.down.circle"
         case .stars: "star"
         case .all: "square.grid.2x2"
-        case .tasks: "checklist"
+        case .tasks: "archivebox"
         case .timeline: "clock.arrow.circlepath"
         case .sources: "antenna.radiowaves.left.and.right"
         case .settings: "gearshape"
@@ -45,10 +45,14 @@ enum Page: String, CaseIterable {
     @Published var vault = [Backup]()
     @Published var queue = [Finding]()
     @Published var active: String?
+    @Published var activeStatus = ""
     @Published var stageProgress = 0.0
     @Published var outcomes = [String: String]()
     @Published var paused = Set<String>()
     @Published var installing = false
+    @Published var pendingInstall: Backup?
+    @Published var pendingRestore: Backup?
+    var autoPromptIds = Set<String>()
     var download: Task<Void, Never>?
     var rulesChecked: Date?
     @Published var lastCheck: Date?
@@ -84,13 +88,14 @@ enum Page: String, CaseIterable {
         }
     }
     var verifiableCount: Int { updates.filter(\.canStage).count }
-    var actionableTasksCount: Int {
-        let staged = vault.filter { $0.state == "staged" }
-        let pending = updates.filter { f in
-            f.canStage
-                && !staged.contains { $0.app.path == f.id && $0.replacement.version == f.release?.version }
+    var localUpgradeCount: Int { updates.filter { $0.upgradeMethod.isLocalInstall }.count }
+    var actionableTasksCount: Int { vault.count + (active == nil ? 0 : 1) + queue.count }
+    func stagedBackup(for f: Finding) -> Backup? {
+        vault.first {
+            $0.state == "staged" && $0.app.path == f.id
+                && (f.release == nil || $0.replacement.version == f.release?.version
+                    || $0.replacement.version.compared(to: f.app.version) == .orderedDescending)
         }
-        return staged.count + pending.count
     }
     var current: Finding? { apps.first { $0.id == selected } }
     var shown: [Finding] {
@@ -99,7 +104,8 @@ enum Page: String, CaseIterable {
         case .overview:
             base =
                 filter == 1
-                ? updates.filter { $0.canStage } : filter == 2 ? updates.filter { !$0.canStage } : updates
+                ? updates.filter { $0.upgradeMethod.isLocalInstall }
+                : filter == 2 ? updates.filter { !$0.upgradeMethod.isLocalInstall } : updates
         case .stars: base = stars + apps.filter { !$0.app.installed && !config.policy($0.id).star }
         case .sources: base = filter == 0 ? issues : apps.filter { !$0.sources.isEmpty }
         case .all:
@@ -118,10 +124,10 @@ enum Page: String, CaseIterable {
     init(home: Home = Home()) { self.home = home }
     func title(_ p: Page) -> String {
         switch p {
-        case .overview: t("更新概览", "Updates")
+        case .overview: t("更新中心", "Updates")
         case .stars: t("星标订阅", "Watchlist")
         case .all: t("全部应用", "Library")
-        case .tasks: t("更新任务", "Tasks")
+        case .tasks: t("备份与恢复", "Backups")
         case .timeline: t("版本历史", "History")
         case .sources: t("来源管理", "Sources")
         case .settings: t("设置", "Settings")
@@ -150,6 +156,24 @@ enum Page: String, CaseIterable {
         if p.locked || p.skip == f.release?.key { return label(.held) }
         if f.outdated { return t("缓存已过期", "Outdated cache") }
         return label(f.status)
+    }
+    func upgradeMethodLabel(_ f: Finding) -> String {
+        switch f.upgradeMethod {
+        case .verifiedPackage: t("官方可核验包", "Verified package")
+        case .signedDirect: t("官方签名直装", "Official direct DMG/ZIP")
+        case .homebrewCask: "Homebrew Cask"
+        case .homebrewFormula: "Homebrew"
+        case .npmGlobal: "npm CLI"
+        case .masCLI: "App Store (mas)"
+        case .appStore: "App Store"
+        case .manual: channel(f.app)
+        }
+    }
+    func openAppStoreUpdates() {
+        guard !testing, let url = URL(string: "macappstore://showUpdatesPage") else { return }
+        if !NSWorkspace.shared.open(url) {
+            message(t("无法打开 Mac App Store", "Unable to open App Store"))
+        }
     }
     func channel(_ a: App) -> String {
         switch a.owner {

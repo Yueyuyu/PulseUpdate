@@ -89,7 +89,7 @@ struct Inspector: View {
     private var adviceTone: (Color, Color, String) {
         if isWarning { return (c.warning, c.warningSoft, "exclamationmark.triangle.fill") }
         if f.release?.security == true { return (c.danger, c.dangerSoft, "shield.lefthalf.filled") }
-        if f.status == .available && f.canStage { return (c.verified, c.verifiedSoft, "checkmark.shield.fill") }
+        if f.upgradeMethod.isLocalInstall { return (c.verified, c.verifiedSoft, "checkmark.shield.fill") }
         return (c.accentText, c.accentSoft, "info.circle.fill")
     }
 
@@ -115,11 +115,9 @@ struct Inspector: View {
         if f.app.owner == .managed {
             return m.t("检测到管理策略线索，请联系管理员。", "Management policy detected. Contact your administrator.")
         }
-        if f.app.owner == .brew {
-            return m.t("由 Homebrew 管理，请通过原包管理器升级。", "Use the original Homebrew installation channel.")
-        }
         if f.release?.security == true {
-            return m.t("厂商标记为重要更新，建议优先查看说明。", "Publisher marked this critical. Review the notes promptly.")
+            return m.t(
+                "厂商标记为重要更新，建议优先查看说明并及时更新。", "Publisher marked this critical. Review the notes and update promptly.")
         }
         if f.app.bundle == Catalog.codex {
             return m.t(
@@ -130,10 +128,39 @@ struct Inspector: View {
         if f.status == .available && p.afterExit {
             return m.t("将在应用退出后提醒。", "Reminder scheduled after exit.")
         }
-        if f.status == .available && f.canStage {
-            return m.t("可下载核验。安装前需再次确认目标和签名。", "Eligible for verification. Confirm the target before installing.")
+        switch f.upgradeMethod {
+        case .verifiedPackage:
+            return m.t(
+                "支持应用内直接下载官方包并校验散列与签名，替换前自动留存旧版备份。",
+                "Download and verify hash & signature directly in-app with automatic rollback backup.")
+        case .signedDirect:
+            return m.t(
+                "支持从官方直链下载并核验苹果开发者签名、Team ID 与公证后本地原子替换，旧包自动备份。",
+                "Downloads official package directly, verifies Apple Team ID & notarization, and swaps atomically with backup."
+            )
+        case .homebrewCask(let cask):
+            return m.t(
+                "由 Homebrew Cask（\(cask)）管理，可直接点击上方按钮在本地完成升级。",
+                "Managed by Homebrew Cask (\(cask)). Click above to upgrade locally.")
+        case .homebrewFormula(let formula):
+            return m.t(
+                "由 Homebrew Formula（\(formula)）管理，可直接点击上方按钮在本地完成升级。",
+                "Managed by Homebrew Formula (\(formula)). Click above to upgrade locally.")
+        case .npmGlobal(let pkg):
+            return m.t(
+                "由 npm 全局管理（\(pkg)），可直接点击上方按钮在本地完成升级。",
+                "Managed globally by npm (\(pkg)). Click above to upgrade locally.")
+        case .masCLI:
+            return m.t(
+                "已检测到本机 mas CLI，可直接点击上方按钮触发本地 App Store 升级。",
+                "Local mas CLI detected. Click above to upgrade via App Store locally.")
+        case .appStore:
+            return m.t(
+                "由 Mac App Store 签名托管，点击上方按钮将直达系统商店更新面板。",
+                "Managed by Mac App Store. Click above to open the native App Store Updates panel.")
+        case .manual:
+            return m.t("当前已是最新或无可用直链安装包。", "Up to date or no direct installer package available.")
         }
-        return m.t("优先使用应用内更新或官方渠道。", "Use the built-in updater or official channel.")
     }
 
     var body: some View {
@@ -193,9 +220,9 @@ struct Inspector: View {
                                     ? c.accentSoft : (f.status == .current ? c.verifiedSoft : c.surfaceSubtle)),
                             dot: true
                         )
-                        if f.canStage {
+                        if f.upgradeMethod.isLocalInstall {
                             SemanticPill(
-                                text: m.t("可核验", "Verifiable"),
+                                text: m.upgradeMethodLabel(f),
                                 foreground: c.verified,
                                 background: c.verifiedSoft
                             )
@@ -287,41 +314,97 @@ struct Inspector: View {
             .padding(.vertical, 10)
             .background(c.surfaceSubtle.opacity(0.75), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-            // Primary contextual actions
+            // Primary contextual local upgrade actions
+            let staged = m.stagedBackup(for: f)
+            let isActive = m.active == f.id
+            let isQueued = m.queue.contains { $0.id == f.id }
+
             WrapFlowLayout(spacing: 8, lineSpacing: 8) {
-                if f.canStage {
+                if isActive {
+                    if f.upgradeMethod.isPackageDownload {
+                        PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .regular) {
+                            m.cancel(f.id, pause: true)
+                        }
+                    }
+                    PulseButton(ink: c, title: m.t("取消", "Cancel"), kind: .ghost, size: .regular) {
+                        m.cancel(f.id, pause: false)
+                    }
+                } else if isQueued {
+                    PulseButton(ink: c, title: m.t("取消排队", "Cancel queue"), kind: .secondary, size: .regular) {
+                        m.cancel(f.id, pause: false)
+                    }
+                } else if let staged {
+                    let running = !NSRunningApplication.runningApplications(withBundleIdentifier: f.app.bundle)
+                        .filter { $0.bundleURL?.path == f.app.path }.isEmpty
                     PulseButton(
                         ink: c,
-                        title: m.t("在任务中心处理", "Manage in Tasks"),
-                        icon: "arrow.down.circle",
+                        title: running ? m.t("退出并安装", "Quit & install") : m.t("立即安装", "Install now"),
+                        icon: "checkmark.circle.fill",
+                        kind: .primary,
+                        size: .regular,
+                        disabled: m.installing || m.active != nil
+                    ) {
+                        m.requestInstall(staged)
+                    }
+                } else if f.upgradeMethod.isLocalInstall {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("立即下载并更新", "Download & update"),
+                        icon: "arrow.down.circle.fill",
+                        kind: .primary,
+                        size: .regular,
+                        disabled: m.installing
+                    ) {
+                        m.startUpgrade(f)
+                    }
+                } else if f.upgradeMethod == .appStore {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("在 Mac App Store 更新", "Update in App Store"),
+                        icon: "bag",
                         kind: .primary,
                         size: .regular
                     ) {
-                        m.go(.tasks)
+                        m.openAppStoreUpdates()
                     }
                 }
-                if !f.page.isEmpty && f.app.owner != .managed {
-                    PulseButton(
-                        ink: c,
-                        title: m.t("前往官方渠道", "Official site"),
-                        trailingIcon: "arrow.up.right",
-                        kind: f.canStage ? .secondary : .subtle,
-                        size: .regular
-                    ) {
-                        m.open(f)
-                    }
-                }
-                if f.app.installed && !embedded {
+
+                if f.app.installed {
                     PulseButton(
                         ink: c,
                         title: m.t("在访达中显示", "Reveal"),
                         icon: "folder",
-                        kind: .ghost,
+                        kind: .secondary,
                         size: .regular
                     ) {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.id)])
                     }
                 }
+            }
+
+            if isActive {
+                VStack(alignment: .leading, spacing: 4) {
+                    if f.upgradeMethod.isPackageDownload {
+                        ProgressView(value: m.stageProgress).progressViewStyle(.linear).tint(c.accent)
+                        HStack {
+                            Text(m.activeStatus).lineLimit(1)
+                            Spacer()
+                            Text("\(Int(m.stageProgress * 100))%").monospacedDigit()
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.secondary)
+                    } else {
+                        ProgressView().progressViewStyle(.linear).tint(c.accent)
+                        Text(m.activeStatus)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(c.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            } else if let text = m.outcomes[f.id], !text.isEmpty {
+                Text(text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(staged != nil ? c.verified : c.warning)
             }
         }
     }
@@ -784,66 +867,354 @@ struct Inspector: View {
     }
 }
 
-// MARK: - Watchlist Subscriptions Toolbar
+// MARK: - Modern Searchable Icon Watchlist Subscriptions
 
 struct Subscriptions: View {
     @EnvironmentObject var m: Desk
+    @LocalState private var pickerOpen = false
 
     var body: some View {
         let c = m.ink
-        SettingsGroup(
-            ink: c,
-            title: m.t("添加独立订阅", "Add watch subscription"),
-            footer: m.t(
-                "卸载后仍继续追踪发布。已安装应用可在右侧详情中配置独立提醒。", "Keep watching after uninstall. Configure reminders in Inspector."
-            )
-        ) {
-            SettingRow(ink: c, title: m.t("内置软件或工具", "Built-in catalog")) {
-                let ids =
-                    Catalog.builtins.keys.sorted() + [
-                        "npm:@openai/codex",
-                        "npm:@anthropic-ai/claude-code",
-                        "npm:@google/gemini-cli",
-                    ]
-                HStack(spacing: 8) {
-                    PulseMenuPicker(
-                        ink: c,
-                        options: [PulseMenuOption(value: "", label: m.t("选择软件或工具", "Select an app or tool"))]
-                            + ids.map { PulseMenuOption(value: $0, label: Catalog.watch($0).name) },
-                        selection: $m.subscription,
-                        width: 196
-                    )
-
-                    PulseButton(
-                        ink: c,
-                        title: m.t("添加", "Add"),
-                        icon: "plus",
-                        kind: .primary,
-                        size: .regular,
-                        disabled: m.subscription.isEmpty || m.busy
-                    ) {
-                        m.watch(m.subscription)
-                    }
+        SurfaceCard(ink: c, padding: 14) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(c.accentSoft)
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "star.square.on.square.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(c.accent)
                 }
-            }
 
-            SettingRow(ink: c, title: "GitHub Releases", divider: false) {
-                HStack(spacing: 8) {
-                    PulseTextField(ink: c, placeholder: "owner/repo", text: $m.repo, monospaced: true)
-                        .frame(width: 196)
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(m.t("独立订阅与关注目录", "Watch catalog & GitHub releases"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(c.text)
+                    Text(
+                        m.t(
+                            "支持内置软件、开发 CLI 及任意 GitHub owner/repo，卸载后仍持续追踪。",
+                            "Track desktop apps, CLIs, or any GitHub owner/repo even when uninstalled.")
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(c.secondary)
+                    .lineLimit(1)
+                }
 
-                    PulseButton(
-                        ink: c,
-                        title: m.t("订阅发布", "Watch"),
-                        kind: .secondary,
-                        size: .regular,
-                        disabled: m.busy || m.repo.trimmed.isEmpty
-                    ) {
-                        m.watch("gh:" + m.repo.trimmed)
-                    }
+                Spacer(minLength: 8)
+
+                PulseButton(
+                    ink: c,
+                    title: m.t("添加订阅", "Add watch"),
+                    icon: "plus",
+                    kind: .primary,
+                    size: .regular,
+                    disabled: m.busy
+                ) {
+                    pickerOpen.toggle()
+                }
+                .popover(isPresented: $pickerOpen, arrowEdge: .bottom) {
+                    SubscriptionCatalogPopover(onClose: { pickerOpen = false })
+                        .environmentObject(m)
                 }
             }
         }
+    }
+}
+
+struct SubscriptionCatalogPopover: View {
+    @EnvironmentObject var m: Desk
+    let onClose: () -> Void
+    @LocalState private var search = ""
+
+    private struct CatalogEntry: Identifiable {
+        let id: String
+        let name: String
+        let isCLI: Bool
+        let installedFinding: Finding?
+    }
+
+    private var entries: [CatalogEntry] {
+        let desktopIds = Catalog.builtins.keys.filter { !$0.hasPrefix("tool:") }.sorted {
+            Catalog.watch($0).name.localizedStandardCompare(Catalog.watch($1).name) == .orderedAscending
+        }
+        let cliIds = ["tool:agy", "npm:@openai/codex", "npm:@anthropic-ai/claude-code", "npm:@google/gemini-cli"]
+        let all = (desktopIds + cliIds).map { id in
+            CatalogEntry(
+                id: id,
+                name: Catalog.watch(id).name,
+                isCLI: id.hasPrefix("tool:") || id.hasPrefix("npm:"),
+                installedFinding: m.apps.first { $0.app.bundle == id && $0.app.installed }
+            )
+        }
+        let q = search.trimmed
+        guard !q.isEmpty else { return all }
+        return all.filter {
+            $0.name.localizedCaseInsensitiveContains(q) || $0.id.localizedCaseInsensitiveContains(q)
+        }
+    }
+
+    private var validGitHubRepo: String? {
+        let q = search.trimmed
+        return Catalog.validRepo(q) ? q : nil
+    }
+
+    private func isWatched(_ entry: CatalogEntry) -> Bool {
+        if m.config.watches.contains(entry.id) { return true }
+        if let f = entry.installedFinding, m.config.policy(f.id).star { return true }
+        return false
+    }
+
+    var body: some View {
+        let c = m.ink
+        let desktop = entries.filter { !$0.isCLI }
+        let cli = entries.filter(\.isCLI)
+
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                PulseSearchField(
+                    ink: c,
+                    placeholder: m.t("搜索软件、CLI 或输入 owner/repo", "Search apps, CLIs, or owner/repo"),
+                    text: $search
+                )
+            }
+            .padding(12)
+            .background(c.surface)
+
+            Rectangle().fill(c.line).frame(height: 1)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    if let repo = validGitHubRepo {
+                        Button {
+                            m.watch("gh:" + repo)
+                            search = ""
+                            onClose()
+                        } label: {
+                            HStack(spacing: 10) {
+                                CatalogIconBadge(id: "gh:" + repo, size: 28, ink: c)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(repo)
+                                        .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(c.text)
+                                    Text(m.t("订阅 GitHub Releases 发布动态", "Watch GitHub Releases"))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(c.accentText)
+                                }
+                                Spacer()
+                                SemanticPill(text: m.t("添加", "Add"), foreground: c.onAccent, background: c.accent)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(
+                                c.accentSoft.opacity(0.65),
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 4)
+                    }
+
+                    if !desktop.isEmpty {
+                        sectionTitle(m.t("桌面应用", "Desktop apps"))
+                        ForEach(desktop) { entry in
+                            CatalogPickerRow(
+                                entryName: entry.name,
+                                entryId: entry.id,
+                                installed: entry.installedFinding,
+                                watched: isWatched(entry)
+                            ) {
+                                m.watch(entry.id)
+                                onClose()
+                            }
+                        }
+                    }
+
+                    if !cli.isEmpty {
+                        sectionTitle(m.t("命令行与开发工具", "Developer CLIs"))
+                            .padding(.top, desktop.isEmpty ? 0 : 6)
+                        ForEach(cli) { entry in
+                            CatalogPickerRow(
+                                entryName: entry.name,
+                                entryId: entry.id,
+                                installed: entry.installedFinding,
+                                watched: isWatched(entry)
+                            ) {
+                                m.watch(entry.id)
+                                onClose()
+                            }
+                        }
+                    }
+
+                    if desktop.isEmpty && cli.isEmpty && validGitHubRepo == nil {
+                        VStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 18))
+                                .foregroundStyle(c.tertiary)
+                            Text(m.t("没有匹配的内置条目", "No built-in matches"))
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(c.secondary)
+                            Text(
+                                m.t(
+                                    "可直接输入 GitHub 的 owner/repo 订阅开源项目",
+                                    "Type owner/repo to watch any GitHub project")
+                            )
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(c.tertiary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 36)
+                    }
+                }
+                .padding(10)
+            }
+            .scrollClipDisabled(false)
+            .clipped()
+
+            Rectangle().fill(c.line).frame(height: 1)
+
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11))
+                    .foregroundStyle(c.accent)
+                Text(m.t("直接输入 GitHub owner/repo 可订阅任意开源发布", "Type owner/repo above to watch any GitHub repo"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(c.surface)
+        }
+        .frame(width: 368, height: 420)
+        .background(c.canvas)
+        .foregroundStyle(c.text)
+        .environment(\.colorScheme, m.night ? .dark : .light)
+        .tint(c.accent)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(m.ink.tertiary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+    }
+}
+
+private struct CatalogPickerRow: View {
+    @EnvironmentObject var m: Desk
+    let entryName: String
+    let entryId: String
+    let installed: Finding?
+    let watched: Bool
+    let action: () -> Void
+    @LocalState private var hovered = false
+
+    var body: some View {
+        let c = m.ink
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let f = installed, let img = m.icons[f.id] {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 28, height: 28)
+                        .shadow(color: Color.black.opacity(c.dark ? 0.3 : 0.1), radius: 2, y: 1)
+                } else {
+                    CatalogIconBadge(id: entryId, size: 28, ink: c)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entryName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(c.text)
+                        .lineLimit(1)
+                    if let f = installed {
+                        Text(
+                            m.t("已安装", "Installed")
+                                + (f.app.version.isEmpty ? "" : " · " + f.app.version)
+                        )
+                        .font(.system(size: 11.5))
+                        .monospacedDigit()
+                        .foregroundStyle(c.secondary)
+                    } else {
+                        Text(m.t("未安装 · 追踪发布", "Not installed · Watch"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(c.tertiary)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if watched {
+                    SemanticPill(
+                        text: m.t("已关注", "Watching"),
+                        foreground: c.verified,
+                        background: c.verifiedSoft,
+                        dot: true
+                    )
+                } else {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(hovered ? c.accent : c.tertiary.opacity(0.65))
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(hovered ? c.surface : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(hovered ? c.hairline : .clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct CatalogIconBadge: View {
+    let id: String
+    let size: CGFloat
+    let ink: Ink
+
+    private var spec: (String, Color) {
+        if id.hasPrefix("gh:") { return ("shippingbox.fill", Color(rgb: 0x475569)) }
+        if id.hasPrefix("npm:") || id.hasPrefix("tool:") { return ("terminal.fill", Color(rgb: 0x334155)) }
+        if id.contains("jetbrains") { return ("hammer.fill", Color(rgb: 0x7C3AED)) }
+        if id.contains("VSCode") { return ("chevron.left.forwardslash.chevron.right", Color(rgb: 0x2563EB)) }
+        if id.contains("Chrome") { return ("globe", Color(rgb: 0x0284C7)) }
+        if id.contains("WeChat") || id.contains(".qq") || id.contains("lark") {
+            return ("bubble.left.and.bubble.right.fill", Color(rgb: 0x059669))
+        }
+        if id.contains("meeting") { return ("video.fill", Color(rgb: 0x2563EB)) }
+        if id.contains("QQMusic") { return ("music.note", Color(rgb: 0xE11D48)) }
+        if id.contains("wps") || id.contains("notion") { return ("doc.text.fill", Color(rgb: 0x4F46E5)) }
+        if id.contains("clash") { return ("network", Color(rgb: 0x0891B2)) }
+        if id.contains("dbx") { return ("cylinder.split.1x2.fill", Color(rgb: 0x2563EB)) }
+        if id.contains("codex") || id.contains("antigravity") { return ("sparkles", Color(rgb: 0x1D4ED8)) }
+        return ("app.fill", ink.accent)
+    }
+
+    var body: some View {
+        let info = spec
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.25, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [info.1.opacity(0.92), info.1],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            Image(systemName: info.0)
+                .font(.system(size: size * 0.44, weight: .semibold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .shadow(color: info.1.opacity(0.24), radius: 2.5, y: 1)
     }
 }
 

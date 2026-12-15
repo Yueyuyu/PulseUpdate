@@ -4,7 +4,6 @@ import UpdateRadarCore
 
 struct Dashboard: View {
     @EnvironmentObject var m: Desk
-    @Environment(\.accessibilityReduceMotion) private var reduced
     var c: Ink { m.ink }
 
     var body: some View {
@@ -72,12 +71,10 @@ struct Dashboard: View {
                             InspectorPane(f: f)
                                 .frame(width: inspectorWidth)
                                 .clipped()
-                                .transition(reduced ? .identity : .move(edge: .trailing).combined(with: .opacity))
                         }
                     }
                     .clipped()
                     .zIndex(1)
-                    .animation(reduced ? nil : .easeOut(duration: 0.18), value: showSplitInspector)
 
                     footer
                         .zIndex(10)
@@ -129,6 +126,45 @@ struct Dashboard: View {
             }
         } message: {
             Text(m.alert)
+        }
+        .alert(
+            m.t("确认本地安装", "Confirm installation"),
+            isPresented: Binding(get: { m.pendingInstall != nil }, set: { if !$0 { m.pendingInstall = nil } }),
+            presenting: m.pendingInstall
+        ) { b in
+            Button(m.t("取消", "Cancel"), role: .cancel) { m.pendingInstall = nil }
+            Button(m.t("确认安装", "Install")) {
+                let release = m.apps.first { $0.id == b.app.path }
+                m.pendingInstall = nil
+                m.confirm(b, release, restore: false)
+            }
+        } message: { b in
+            Text(
+                b.app.name + "  " + b.app.version + " → " + b.replacement.version + "\n" + b.app.path
+                    + m.t(
+                        "\n已完成官方签名与公证核验。安装将原子替换应用包，旧版自动保留在「备份与恢复」中（不修改用户数据）。",
+                        "\nOfficial signature & notarization verified. The bundle will be swapped atomically and the previous copy kept in Backups."
+                    )
+            )
+        }
+        .alert(
+            m.t("确认恢复旧版应用包", "Confirm restore"),
+            isPresented: Binding(get: { m.pendingRestore != nil }, set: { if !$0 { m.pendingRestore = nil } }),
+            presenting: m.pendingRestore
+        ) { b in
+            Button(m.t("取消", "Cancel"), role: .cancel) { m.pendingRestore = nil }
+            Button(m.t("恢复旧包", "Restore")) {
+                m.pendingRestore = nil
+                m.confirm(b, nil, restore: true)
+            }
+        } message: { b in
+            Text(
+                b.app.name + "  " + b.replacement.version + " → " + b.app.version + "\n" + b.app.path
+                    + m.t(
+                        "\n仅交换应用包，无法撤销新版启动后已执行的用户数据迁移。",
+                        "\nOnly the app bundle is restored. Data migrations already performed cannot be reversed."
+                    )
+            )
         }
         .environment(\.colorScheme, m.night ? .dark : .light)
         .tint(c.accent)
@@ -402,15 +438,16 @@ struct Dashboard: View {
                         compact: compactRow
                     )
                     Spacer(minLength: 8)
-                    if m.page == .overview && !m.updates.isEmpty {
+                    if m.page == .overview && m.localUpgradeCount > 0 {
                         PulseButton(
                             ink: c,
-                            title: m.t("批量处理", "Batch tasks"),
-                            icon: "checklist",
-                            kind: .subtle,
-                            size: .small
+                            title: m.active != nil ? m.t("更新进行中…", "Updating…") : m.t("全部更新", "Update all"),
+                            icon: "arrow.down.circle.fill",
+                            kind: .primary,
+                            size: .small,
+                            disabled: m.active != nil || m.installing
                         ) {
-                            m.go(.tasks)
+                            m.upgradeAllLocal()
                         }
                     }
                 }
@@ -454,8 +491,8 @@ struct Dashboard: View {
             }
             SummaryMetricTile(
                 ink: c,
-                title: m.t("可核验安装包", "Verifiable"),
-                value: "\(m.verifiableCount)",
+                title: m.t("可本地一键更新", "Direct local update"),
+                value: "\(m.localUpgradeCount)",
                 accent: c.verified,
                 active: m.filter == 1
             ) {
@@ -478,10 +515,11 @@ struct Dashboard: View {
         case .overview:
             [
                 PulseSegmentOption(value: 0, label: m.t("全部", "All"), badge: m.updates.count),
-                PulseSegmentOption(value: 1, label: m.t("可核验安装包", "Verifiable"), badge: m.verifiableCount),
                 PulseSegmentOption(
-                    value: 2, label: m.t("其他渠道", "Other channels"),
-                    badge: max(0, m.updates.count - m.verifiableCount)
+                    value: 1, label: m.t("本地直装", "Direct update"), badge: m.localUpgradeCount),
+                PulseSegmentOption(
+                    value: 2, label: m.t("商店 / 其他", "Store & other"),
+                    badge: max(0, m.updates.count - m.localUpgradeCount)
                 ),
             ]
         case .all:
@@ -692,160 +730,196 @@ struct AppRow: View {
         let c = m.ink
         let isSelected = m.selected == f.id
         let isStarred = m.config.policy(f.id).star
+        let isActive = m.active == f.id
+        let isQueued = m.queue.contains { $0.id == f.id }
+        let staged = m.stagedBackup(for: f)
+        let outcome = m.outcomes[f.id]
 
-        HStack(spacing: 12) {
-            CleanAppIcon(f: f, size: compact ? 34 : 38)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                CleanAppIcon(f: f, size: compact ? 34 : 38)
 
-            VStack(alignment: .leading, spacing: 3.5) {
-                HStack(spacing: 5) {
-                    Text(f.app.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(c.text)
-                        .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3.5) {
+                    HStack(spacing: 5) {
+                        Text(f.app.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(c.text)
+                            .lineLimit(1)
 
-                    if f.release?.security == true && hasUpdate {
-                        SemanticPill(
-                            text: m.t("重要", "Security"),
-                            foreground: c.danger,
-                            background: c.dangerSoft
-                        )
+                        if f.release?.security == true && hasUpdate {
+                            SemanticPill(
+                                text: m.t("重要", "Security"),
+                                foreground: c.danger,
+                                background: c.dangerSoft
+                            )
+                        }
+
+                        Button {
+                            m.star(f.id)
+                        } label: {
+                            Image(systemName: isStarred ? "star.fill" : "star")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(isStarred ? c.star : c.tertiary.opacity(hovered ? 0.9 : 0.38))
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                        .help(m.t("切换星标", "Toggle star"))
+                        .accessibilityLabel(m.t("切换星标", "Toggle star"))
                     }
 
-                    Button {
-                        m.star(f.id)
-                    } label: {
-                        Image(systemName: isStarred ? "star.fill" : "star")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(isStarred ? c.star : c.tertiary.opacity(hovered ? 0.9 : 0.38))
-                            .frame(width: 20, height: 20)
-                    }
-                    .buttonStyle(.plain)
-                    .help(m.t("切换星标", "Toggle star"))
-                    .accessibilityLabel(m.t("切换星标", "Toggle star"))
-                }
+                    // Version transition line
+                    HStack(spacing: 6) {
+                        if !f.app.version.isEmpty {
+                            Text(f.app.version)
+                                .foregroundStyle(c.secondary)
+                        } else if f.app.installed {
+                            Text(m.t("本机版本未知", "Local version unknown"))
+                                .foregroundStyle(c.secondary)
+                        } else if f.release == nil {
+                            Text(m.t("未安装", "Not installed"))
+                                .foregroundStyle(c.secondary)
+                        }
 
-                // Version transition line
-                HStack(spacing: 6) {
-                    if !f.app.version.isEmpty {
-                        Text(f.app.version)
-                            .foregroundStyle(c.secondary)
-                    } else if f.app.installed {
-                        Text(m.t("本机版本未知", "Local version unknown"))
-                            .foregroundStyle(c.secondary)
-                    } else if f.release == nil {
-                        Text(m.t("未安装", "Not installed"))
-                            .foregroundStyle(c.secondary)
-                    }
+                        if hasUpdate, let r = f.release {
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(c.tertiary)
+                            Text(r.version)
+                                .foregroundStyle(c.accentText)
+                                .fontWeight(.semibold)
+                        }
 
-                    if hasUpdate, let r = f.release {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(c.tertiary)
-                        Text(r.version)
-                            .foregroundStyle(c.accentText)
-                            .fontWeight(.semibold)
-                    }
-
-                    if !compact && m.page == .overview && f.canStage {
-                        Text("·").foregroundStyle(c.tertiary)
-                        HStack(spacing: 4) {
-                            Circle().fill(c.verified).frame(width: 5.5, height: 5.5)
-                            Text(m.t("可核验安装", "Verifiable"))
-                                .foregroundStyle(c.verified)
-                                .fontWeight(.medium)
+                        if !compact && m.page == .overview {
+                            Text("·").foregroundStyle(c.tertiary)
+                            Text(m.upgradeMethodLabel(f))
+                                .foregroundStyle(f.upgradeMethod.isLocalInstall ? c.verified : c.tertiary)
+                                .fontWeight(f.upgradeMethod.isLocalInstall ? .medium : .regular)
                         }
                     }
-                }
-                .font(.system(size: 12.5))
-                .monospacedDigit()
-                .lineLimit(1)
+                    .font(.system(size: 12.5))
+                    .monospacedDigit()
+                    .lineLimit(1)
 
-                // Source diagnostic details when in Sources view
-                if m.page == .sources && !f.sources.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(f.sources.indices, id: \.self) { i in
-                            let e = f.sources[i]
-                            let ok = e.detail.isEmpty
-                            HStack(alignment: .top, spacing: 5) {
-                                Circle()
-                                    .fill(ok ? c.verified : c.warning)
-                                    .frame(width: 5.5, height: 5.5)
-                                    .padding(.top, 4.5)
-                                Text(e.host + " · " + (ok ? "HTTP " + e.code : e.detail))
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(ok ? c.secondary : c.warning)
-                                    .fixedSize(horizontal: false, vertical: true)
+                    // Source diagnostic details when in Sources view
+                    if m.page == .sources && !f.sources.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(f.sources.indices, id: \.self) { i in
+                                let e = f.sources[i]
+                                let ok = e.detail.isEmpty
+                                HStack(alignment: .top, spacing: 5) {
+                                    Circle()
+                                        .fill(ok ? c.verified : c.warning)
+                                        .frame(width: 5.5, height: 5.5)
+                                        .padding(.top, 4.5)
+                                    Text(e.host + " · " + (ok ? "HTTP " + e.code : e.detail))
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(ok ? c.secondary : c.warning)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                         }
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
                 }
-            }
 
-            Spacer(minLength: 8)
+                Spacer(minLength: 8)
 
-            // Trailing column: status / channel / quick action
-            if m.page == .overview {
-                HStack(spacing: 10) {
-                    VStack(alignment: .trailing, spacing: 3) {
-                        Text(m.channel(f.app))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(c.secondary)
-                        if let dateStr = f.release?.date, !dateStr.isEmpty, !compact {
-                            Text(DateFormatHelper.published(dateStr, zh: m.zh))
+                // Trailing column: inline 1-click local upgrade action or status
+                if m.page == .overview || (m.page == .stars && hasUpdate) {
+                    HStack(spacing: 8) {
+                        if let dateStr = f.release?.date, !dateStr.isEmpty,
+                            !compact && m.page == .overview && !isActive
+                        {
+                            Text(DateFormatHelper.compactPublished(dateStr, zh: m.zh))
                                 .font(.system(size: 11.5))
                                 .monospacedDigit()
                                 .foregroundStyle(c.tertiary)
                         }
-                    }
-                    .fixedSize()
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isSelected ? c.accent : c.tertiary)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    VStack(alignment: .trailing, spacing: 3) {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(
-                                    isWarningStatus
-                                        ? c.warning
-                                        : (hasUpdate ? c.accent : (f.status == .current ? c.verified : c.tertiary))
-                                )
-                                .frame(width: 6, height: 6)
-                            Text(m.status(f))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(
-                                    isWarningStatus
-                                        ? c.warning
-                                        : (hasUpdate
-                                            ? c.accentText : (f.status == .current ? c.verified : c.secondary))
-                                )
+                        inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .trailing, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(
+                                        isWarningStatus
+                                            ? c.warning
+                                            : (hasUpdate
+                                                ? c.accent : (f.status == .current ? c.verified : c.tertiary))
+                                    )
+                                    .frame(width: 6, height: 6)
+                                Text(m.status(f))
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(
+                                        isWarningStatus
+                                            ? c.warning
+                                            : (hasUpdate
+                                                ? c.accentText : (f.status == .current ? c.verified : c.secondary))
+                                    )
+                            }
+                            Text(m.channel(f.app))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(c.tertiary)
                         }
-                        Text(m.channel(f.app))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(c.tertiary)
-                    }
-                    .fixedSize()
+                        .fixedSize()
 
-                    if m.page == .sources && !compact {
-                        SymbolButton(
-                            ink: c,
-                            sign: "arrow.clockwise",
-                            hint: m.t("重新检查此应用", "Recheck this app"),
-                            size: 26
-                        ) {
-                            m.refresh(online: true, only: f.id)
+                        if m.page == .sources && !compact {
+                            SymbolButton(
+                                ink: c,
+                                sign: "arrow.clockwise",
+                                hint: m.t("重新检查此应用", "Recheck this app"),
+                                size: 26
+                            ) {
+                                m.refresh(online: true, only: f.id)
+                            }
+                            .disabled(m.busy)
                         }
-                        .disabled(m.busy)
-                    }
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                    }
                 }
+            }
+
+            // Inline live progress or status tray directly inside the row
+            if isActive {
+                VStack(alignment: .leading, spacing: 4) {
+                    if f.upgradeMethod.isPackageDownload {
+                        ProgressView(value: m.stageProgress)
+                            .progressViewStyle(.linear)
+                            .tint(c.accent)
+                        HStack {
+                            Text(m.activeStatus)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(Int(m.stageProgress * 100))%")
+                                .monospacedDigit()
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.secondary)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                            .tint(c.accent)
+                        Text(m.activeStatus)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(c.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, compact ? 46 : 50)
+            } else if let outcome, !outcome.isEmpty, m.page == .overview {
+                Text(outcome)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(staged != nil ? c.verified : c.warning)
+                    .padding(.leading, compact ? 46 : 50)
             }
         }
         .padding(.horizontal, 14)
@@ -865,6 +939,9 @@ struct AppRow: View {
         .onTapGesture { m.inspect(f.id) }
         .onHover { hovered = $0 }
         .contextMenu {
+            if f.upgradeMethod.isLocalInstall {
+                Button(m.t("立即本地更新", "Update locally")) { m.startUpgrade(f) }
+            }
             Button(m.t("检查此应用", "Check this app")) { m.refresh(online: true, only: f.id) }
             Button(m.t("切换星标", "Toggle star")) { m.star(f.id) }
             if !f.page.isEmpty && f.app.owner != .managed {
@@ -874,6 +951,75 @@ struct AppRow: View {
                 Button(m.t("在访达中显示", "Reveal in Finder")) {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.id)])
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func inlineUpgradeAction(staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
+        let c = m.ink
+        if isActive {
+            HStack(spacing: 5) {
+                if f.upgradeMethod.isPackageDownload {
+                    PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .small) {
+                        m.cancel(f.id, pause: true)
+                    }
+                }
+                PulseButton(ink: c, title: m.t("取消", "Cancel"), kind: .ghost, size: .small) {
+                    m.cancel(f.id, pause: false)
+                }
+            }
+        } else if isQueued {
+            HStack(spacing: 5) {
+                SemanticPill(text: m.t("排队中", "Queued"), foreground: c.secondary, background: c.surfaceSubtle)
+                PulseButton(ink: c, title: m.t("取消", "Cancel"), kind: .ghost, size: .small) {
+                    m.cancel(f.id, pause: false)
+                }
+            }
+        } else if let staged {
+            let running = !NSRunningApplication.runningApplications(withBundleIdentifier: f.app.bundle)
+                .filter { $0.bundleURL?.path == f.app.path }.isEmpty
+            PulseButton(
+                ink: c,
+                title: running ? m.t("退出并安装", "Quit & install") : m.t("立即安装", "Install"),
+                icon: "checkmark.circle.fill",
+                kind: .primary,
+                size: .small,
+                disabled: m.installing || m.active != nil
+            ) {
+                m.requestInstall(staged)
+            }
+        } else {
+            switch f.upgradeMethod {
+            case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .masCLI:
+                let label =
+                    m.paused.contains(f.id)
+                    ? m.t("继续", "Resume")
+                    : (m.outcomes[f.id] != nil ? m.t("重试", "Retry") : m.t("更新", "Update"))
+                PulseButton(
+                    ink: c,
+                    title: label,
+                    icon: m.paused.contains(f.id) ? "play.fill" : "arrow.down.circle",
+                    kind: .subtle,
+                    size: .small,
+                    disabled: m.installing
+                ) {
+                    m.startUpgrade(f)
+                }
+            case .appStore:
+                PulseButton(
+                    ink: c,
+                    title: m.t("商店更新", "App Store"),
+                    icon: "bag",
+                    kind: .secondary,
+                    size: .small
+                ) {
+                    m.openAppStoreUpdates()
+                }
+            case .manual:
+                Text(m.channel(f.app))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(c.secondary)
             }
         }
     }

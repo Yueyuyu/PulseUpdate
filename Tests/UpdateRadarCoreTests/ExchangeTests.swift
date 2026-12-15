@@ -104,3 +104,35 @@ private func fixture(_ u: URL, _ version: String) throws {
     #expect(!Finding(app: app, status: .failed, release: release).canStage)
     #expect(!Finding(app: app, status: .available, release: release, reason: "custom").canStage)
 }
+@Test func directUpgradePlansAndParsers() throws {
+    let jb = Data(
+        #"{"IIU":[{"version":"2026.3.1","date":"2026-12-03","downloads":{"macM1":{"link":"https://download.jetbrains.com/idea/idea-2026.3.1-aarch64.dmg","size":1644731406},"mac":{"link":"https://download.jetbrains.com/idea/idea-2026.3.1.dmg","size":1644731406}}}]}"#
+            .utf8)
+    let jbr = try Parser.read(jb, probe: Probe("jetbrains", ""), app: sample(), policy: Policy())
+    #expect(jbr.version == "2026.3.1")
+    #expect(jbr.date == "2026-12-03")
+    #expect(jbr.url.hasSuffix(".dmg"))
+
+    let agyHTML = Data(
+        #"<a href="https://storage.googleapis.com/antigravity-public/antigravity-hub/2.41.0-123/darwin-\#(Catalog.silicon ? "arm" : "x64")/Antigravity.dmg">Download</a>"#
+            .utf8)
+    let agyr = try Parser.read(agyHTML, probe: Probe("antigravity", ""), app: sample(), policy: Policy())
+    #expect(agyr.version == "2.41.0")
+    #expect(agyr.url.hasSuffix("/Antigravity.dmg"))
+
+    var vendorApp = App(
+        name: "Antigravity", bundle: "com.google.antigravity", path: "/Applications/Antigravity.app",
+        version: "2.40.1", team: "EQHXZ8M8AV", owner: .vendor)
+    let vendorFinding = Finding(app: vendorApp, status: .available, release: agyr)
+    #expect(!vendorFinding.canStage)
+    #expect(vendorFinding.upgradeMethod == .signedDirect)
+
+    vendorApp.owner = .managed
+    #expect(Finding(app: vendorApp, status: .available, release: agyr).upgradeMethod == .manual)
+
+    let storeApp = App(
+        name: "GarageBand", bundle: "com.apple.garageband10", path: "/Applications/GarageBand.app",
+        version: "10.4.14", owner: .store)
+    let storeFinding = Finding(app: storeApp, status: .available, release: Release(version: "10.4.15"))
+    #expect(storeFinding.upgradeMethod == .appStore)
+}
