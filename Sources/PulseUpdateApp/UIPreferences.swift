@@ -210,6 +210,26 @@ struct Preferences: View {
 
                 SettingRow(
                     ink: c,
+                    title: m.t("忽略 Mac App Store 应用", "Ignore Mac App Store apps"),
+                    subtitle: m.t(
+                        "不检查也不提示未星标的商店应用（已星标应用除外）",
+                        "Skip unstarred App Store updates; starred apps stay active"
+                    )
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { m.config.ignoreAppStore },
+                            set: { m.setIgnoreAppStore($0, showToast: false) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                SettingRow(
+                    ink: c,
                     title: m.t("专注模式", "Focus on starred apps"),
                     subtitle: m.t("仅推送星标订阅的新版本提醒", "Only alert for starred apps")
                 ) {

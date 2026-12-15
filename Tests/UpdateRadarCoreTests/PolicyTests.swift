@@ -111,3 +111,31 @@ import Testing
     let probe = Probe("electron", "https://example.org/manifest")
     #expect(Client.key(probe, "cn") != Client.key(probe, "us"))
 }
+@Test func ignoreAppStorePolicy() throws {
+    let legacy = try Settings.decode(Data(#"{"schemaVersion":1,"region":"cn"}"#.utf8))
+    #expect(!legacy.ignoreAppStore)
+
+    var s = Settings()
+    var storeApp = sample()
+    storeApp.path = "/Applications/GarageBand.app"
+    storeApp.owner = .store
+    var directApp = sample()
+    directApp.path = "/Applications/Codex.app"
+    directApp.owner = .independent
+
+    #expect(!s.ignored(storeApp))
+    #expect(!s.ignored(directApp))
+
+    s.ignoreAppStore = true
+    #expect(s.ignored(storeApp))
+    #expect(!s.ignored(directApp))
+
+    s.policies[storeApp.id, default: Policy()].star = true
+    #expect(!s.ignored(storeApp))
+
+    s.policies[storeApp.id, default: Policy()].paused = true
+    #expect(s.ignored(storeApp))
+
+    s.policies[directApp.id, default: Policy()].paused = true
+    #expect(s.ignored(directApp))
+}

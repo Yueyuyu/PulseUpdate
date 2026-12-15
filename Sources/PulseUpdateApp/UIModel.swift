@@ -33,6 +33,9 @@ enum Page: String, CaseIterable {
     @Published var inspectorTab = 0
     @Published var busy = false
     @Published var toast = ""
+    @Published var toastActionTitle = ""
+    private var toastAction: (() -> Void)?
+    private var toastGeneration = 0
     @Published var alert = ""
     @Published var alertActionTitle = ""
     @Published var alertActionURL: URL?
@@ -76,7 +79,7 @@ enum Page: String, CaseIterable {
     var updates: [Finding] {
         apps.filter { f in
             let p = config.policy(f.id)
-            return !p.paused && !p.locked && !f.outdated && p.skip != f.release?.key
+            return !config.ignored(f.app) && !p.locked && !f.outdated && p.skip != f.release?.key
                 && [.available, .published].contains(f.status)
         }.sorted { lhs, rhs in
             let lRank = updatePriorityRank(lhs)
@@ -85,6 +88,11 @@ enum Page: String, CaseIterable {
             return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedAscending
         }
     }
+    func isHeldOrPaused(_ f: Finding) -> Bool {
+        let p = config.policy(f.id)
+        return config.ignored(f.app) || p.locked || (!p.skip.isEmpty && p.skip == f.release?.key)
+    }
+    var heldOrPausedCount: Int { apps.filter { isHeldOrPaused($0) }.count }
     private func updatePriorityRank(_ f: Finding) -> Int {
         let isStaged = stagedBackup(for: f) != nil
         let isStarred = config.policy(f.id).star
@@ -128,9 +136,11 @@ enum Page: String, CaseIterable {
         case .sources: base = filter == 0 ? issues : apps.filter { !$0.sources.isEmpty }
         case .all:
             base = apps.filter { f in
-                filter == 0 || (filter == 1 && f.status == .current)
-                    || (filter == 2 && [.failed, .unavailable, .unknown, .unchecked].contains(f.status))
-                    || (filter == 3 && [.held, .paused].contains(f.status))
+                if filter == 0 { return true }
+                if filter == 3 { return isHeldOrPaused(f) }
+                if isHeldOrPaused(f) { return false }
+                if filter == 1 { return f.status == .current }
+                return [.failed, .unavailable, .unknown, .unchecked].contains(f.status)
             }
         default: base = []
         }
@@ -170,9 +180,10 @@ enum Page: String, CaseIterable {
     }
     func status(_ f: Finding) -> String {
         let p = config.policy(f.id)
-        if p.paused { return label(.paused) }
-        if p.locked || p.skip == f.release?.key { return label(.held) }
+        if config.ignored(f.app) { return label(.paused) }
+        if p.locked || (!p.skip.isEmpty && p.skip == f.release?.key) { return label(.held) }
         if f.outdated { return t("缓存已过期", "Outdated cache") }
+        if [.paused, .held].contains(f.status) { return label(.unchecked) }
         return label(f.status)
     }
     func upgradeMethodLabel(_ f: Finding) -> String {
@@ -223,12 +234,29 @@ enum Page: String, CaseIterable {
         summary = ""
         inspectorTab = 0
     }
-    func message(_ text: String) {
+    func message(_ text: String, actionTitle: String = "", action: (() -> Void)? = nil) {
+        toastGeneration += 1
+        let gen = toastGeneration
         toast = text
+        toastActionTitle = actionTitle
+        toastAction = action
+        let duration: Double = action == nil ? 4 : 7.0
         Task {
-            try? await Task.sleep(for: .seconds(4))
-            if toast == text { toast = "" }
+            try? await Task.sleep(for: .seconds(duration))
+            if toastGeneration == gen {
+                toast = ""
+                toastActionTitle = ""
+                toastAction = nil
+            }
         }
+    }
+    func triggerToastAction() {
+        let action = toastAction
+        toastGeneration += 1
+        toast = ""
+        toastActionTitle = ""
+        toastAction = nil
+        action?()
     }
     func fail(_ e: Error) {
         alertActionTitle = ""
@@ -282,7 +310,79 @@ enum Page: String, CaseIterable {
             get: { self.config.policy(id)[keyPath: key] },
             set: { v in self.change { $0.policies[id, default: Policy()][keyPath: key] = v } })
     }
-    func star(_ id: String) { change { $0.policies[id, default: Policy()].star.toggle() } }
+    func star(_ id: String) {
+        let wasStarred = config.policy(id).star
+        change { $0.policies[id, default: Policy()].star.toggle() }
+        if !wasStarred, config.ignoreAppStore,
+            apps.contains(where: { $0.id == id && $0.app.owner == .store && $0.status == .paused }),
+            !config.policy(id).paused, !testing
+        {
+            refresh(online: true, only: id)
+        }
+    }
+    func pauseApp(_ f: Finding) {
+        let prevPaused = config.policy(f.id).paused
+        change { $0.policies[f.id, default: Policy()].paused = true }
+        if selected == f.id && page == .overview { selected = nil }
+        message(
+            t("已忽略「\(f.app.name)」，不再提示更新", "Ignored \(f.app.name)"),
+            actionTitle: t("撤销", "Undo")
+        ) { [weak self] in
+            guard let self else { return }
+            self.change { $0.policies[f.id, default: Policy()].paused = prevPaused }
+        }
+    }
+    func resumeApp(_ f: Finding) {
+        change { s in
+            s.policies[f.id, default: Policy()].paused = false
+            s.policies[f.id, default: Policy()].locked = false
+            if s.policies[f.id, default: Policy()].skip == f.release?.key {
+                s.policies[f.id, default: Policy()].skip = ""
+            }
+        }
+        message(t("已恢复「\(f.app.name)」更新检查", "Resumed checks for \(f.app.name)"))
+        if [.paused, .held].contains(f.status), !testing {
+            refresh(online: true, only: f.id)
+        }
+    }
+    func skipRelease(_ f: Finding) {
+        guard let r = f.release else { return }
+        let prevSkip = config.policy(f.id).skip
+        change { $0.policies[f.id, default: Policy()].skip = r.key }
+        if selected == f.id && page == .overview { selected = nil }
+        message(
+            t("已跳过 \(f.app.name) \(r.version)", "Skipped \(f.app.name) \(r.version)"),
+            actionTitle: t("撤销", "Undo")
+        ) { [weak self] in
+            guard let self else { return }
+            self.change { $0.policies[f.id, default: Policy()].skip = prevSkip }
+        }
+    }
+    func setIgnoreAppStore(_ ignore: Bool, showToast: Bool = true) {
+        let prev = config.ignoreAppStore
+        guard prev != ignore else { return }
+        change { $0.ignoreAppStore = ignore }
+        if ignore, page == .overview, let cur = current, cur.app.owner == .store, !config.policy(cur.id).star {
+            selected = nil
+        }
+        if showToast {
+            if ignore {
+                message(
+                    t("已忽略未星标 Mac App Store 应用更新", "Muted unstarred Mac App Store apps"),
+                    actionTitle: t("撤销", "Undo")
+                ) { [weak self] in
+                    self?.setIgnoreAppStore(false, showToast: false)
+                }
+            } else {
+                message(t("已恢复 Mac App Store 应用检测", "Resumed Mac App Store app checks"))
+            }
+        }
+        if !ignore, !testing,
+            apps.contains(where: { $0.app.owner == .store && $0.status == .paused && !config.policy($0.id).paused })
+        {
+            refresh(online: true)
+        }
+    }
     func hasOptionalFeed(_ f: Finding) -> Bool {
         Catalog.builtins[f.app.bundle] == nil
             && (!f.app.feed.isEmpty || !f.app.sparkle.isEmpty || !f.app.github.isEmpty)
@@ -478,7 +578,8 @@ enum Page: String, CaseIterable {
         var digestRows = [(String, Finding)]()
         for f in rows {
             let p = config.policy(f.id)
-            guard let r = f.release, f.alert(p, at: Date()), !config.muted(p, at: Date()) else { continue }
+            guard let r = f.release, f.alert(p, at: Date()), !config.ignored(f.app), !config.muted(p, at: Date())
+            else { continue }
             if p.afterExit && !NSRunningApplication.runningApplications(withBundleIdentifier: f.app.bundle).isEmpty
             {
                 continue

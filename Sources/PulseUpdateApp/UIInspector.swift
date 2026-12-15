@@ -76,7 +76,7 @@ struct Inspector: View {
     private var c: Ink { m.ink }
 
     private var hasUpdate: Bool {
-        [.available, .published].contains(f.status) && !f.outdated && f.release != nil
+        !m.isHeldOrPaused(f) && [.available, .published].contains(f.status) && !f.outdated && f.release != nil
     }
 
     private var isWarning: Bool {
@@ -740,6 +740,28 @@ struct Inspector: View {
 
     private var policySection: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if m.config.ignoreAppStore && f.app.owner == .store && !p.star {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(c.secondary)
+                        .padding(.top, 1)
+                    Text(
+                        m.t(
+                            "已全局忽略未星标的 Mac App Store 应用。点击右上角星标可单独关注，或在「设置 → 检查与提醒」恢复。",
+                            "Unstarred Mac App Store apps are globally ignored. Star this app to keep tracking, or re-enable in Settings."
+                        )
+                    )
+                    .font(.system(size: 12))
+                    .foregroundStyle(c.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(c.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
             SettingsGroup(ink: c, title: m.t("检查与提醒开关", "Monitoring controls")) {
                 if m.hasOptionalFeed(f) {
                     SettingRow(

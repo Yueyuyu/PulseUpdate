@@ -128,13 +128,17 @@ package struct Settings: Codable, Sendable {
     package init() {}
     package var schemaVersion = 1, language = "system", appearance = "system", region = "cn"
     package var onboarded = false, automatic = false, focus = false, privacy = false, notifications = false,
-        shortcut = false
+        shortcut = false, ignoreAppStore = false
     package var starMinutes = 30, quietStart = 23, quietEnd = 8, quiet = false, lowPower = true, expensive = true
     package var backupDays = 14, backupGB = 5, proxy = "system", proxyHost = "", proxyPort = 8080
     package var watches = [String](), policies = [String: Policy]()
     package var webhook = false, ai = false, deep = false, selfRepo = ""
     package var rulesURL = "", ruleKey = "", sync = false
     package func policy(_ id: String) -> Policy { policies[id] ?? Policy() }
+    package func ignored(_ app: App) -> Bool {
+        let p = policy(app.id)
+        return p.paused || (ignoreAppStore && app.owner == .store && !p.star)
+    }
     package func interval(_ p: Policy) -> TimeInterval {
         TimeInterval(max(15, p.frequency > 0 ? p.frequency : (p.star ? starMinutes : 1440)) * 60)
     }

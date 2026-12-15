@@ -73,7 +73,7 @@ package enum Radar {
         let p = s.policy(a.id)
         let (page, probes) = Catalog.probes(a, s, extra: extra)
         var result = Finding(app: a, page: page, checked: Date())
-        if p.paused {
+        if s.ignored(a) {
             result.status = .paused
             return result
         }
@@ -159,7 +159,7 @@ package enum Radar {
                 let disabledOptionalFeed =
                     Catalog.builtins[prior.app.bundle] == nil && ext[prior.app.bundle] == nil
                     && prior.app.owner != .store && !policy.early && prior.release != nil
-                if prior.status == .paused && !policy.paused || disabledOptionalFeed {
+                if prior.status == .paused && !settings.ignored(a) || disabledOptionalFeed {
                     cached = nil
                 }
                 if let r = prior.release, let origin = prior.sources.first(where: { !$0.version.isEmpty })?.origin,
@@ -196,7 +196,7 @@ package enum Radar {
             } else {
                 var finding = cached ?? Finding(app: a, page: Catalog.probes(a, settings, extra: ext[a.bundle]).0)
                 finding.app = a
-                if policy.paused { finding.status = .paused }
+                if settings.ignored(a) { finding.status = .paused }
                 output.append(finding)
             }
         }

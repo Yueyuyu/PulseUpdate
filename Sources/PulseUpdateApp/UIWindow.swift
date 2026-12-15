@@ -55,6 +55,7 @@ struct Dashboard: View {
                             .scrollClipDisabled(false)
                             .clipped()
                             .onChange(of: m.page) { proxy.scrollTo("top", anchor: .top) }
+                            .onChange(of: m.filter) { proxy.scrollTo("top", anchor: .top) }
                             .onChange(of: m.selected) {
                                 if !showSplitInspector { proxy.scrollTo("top", anchor: .top) }
                             }
@@ -88,12 +89,27 @@ struct Dashboard: View {
         .background(c.canvas)
         .overlay(alignment: .bottom) {
             if !m.toast.isEmpty {
-                HStack(spacing: 7) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(c.verified)
-                    Text(m.toast)
-                        .font(.system(size: 12.5, weight: .medium))
+                HStack(spacing: 10) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(c.verified)
+                        Text(m.toast)
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    if !m.toastActionTitle.isEmpty {
+                        Rectangle()
+                            .fill(c.line)
+                            .frame(width: 1, height: 13)
+                        Button {
+                            m.triggerToastAction()
+                        } label: {
+                            Text(m.toastActionTitle)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(c.accentText)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -105,7 +121,7 @@ struct Dashboard: View {
                 .shadow(color: Color.black.opacity(c.dark ? 0.45 : 0.14), radius: 12, y: 4)
                 .foregroundStyle(c.text)
                 .padding(.bottom, 46)
-                .allowsHitTesting(false)
+                .allowsHitTesting(!m.toastActionTitle.isEmpty)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
@@ -457,11 +473,55 @@ struct Dashboard: View {
                 }
             }
 
+            if m.page == .all && m.filter == 3 && m.config.ignoreAppStore {
+                HStack(spacing: 10) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(c.secondary)
+                    Text(
+                        m.t(
+                            "已全局忽略未星标的 Mac App Store 应用更新",
+                            "Unstarred Mac App Store apps are globally muted"
+                        )
+                    )
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(c.secondary)
+                    Spacer(minLength: 8)
+                    PulseButton(
+                        ink: c,
+                        title: m.t("恢复商店检测", "Resume App Store"),
+                        kind: .subtle,
+                        size: .small
+                    ) {
+                        m.setIgnoreAppStore(false)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(c.surfaceSubtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(c.line, lineWidth: 1)
+                )
+            }
+
             if m.shown.isEmpty {
                 emptyContent
             } else if m.page == .overview && m.filter == 0 {
                 groupedOverviewList(compactRow: compactRow)
             } else {
+                if m.page == .overview && m.filter == 2 {
+                    let hasUnstarredStore = m.shown.contains {
+                        $0.app.owner == .store && !m.config.policy($0.id).star
+                    }
+                    if hasUnstarredStore {
+                        HStack(spacing: 8) {
+                            Spacer()
+                            ignoreAppStoreButton(compactRow: compactRow)
+                        }
+                        .padding(.horizontal, 4)
+                    }
+                }
                 appCard(items: m.shown, compactRow: compactRow)
             }
         }
@@ -472,6 +532,9 @@ struct Dashboard: View {
         let directItems = m.shown.filter { $0.upgradeMethod.isLocalInstall }
         let externalItems = m.shown.filter { !$0.upgradeMethod.isLocalInstall }
         let hasAppStoreItems = externalItems.contains { $0.upgradeMethod == .appStore }
+        let hasUnstarredStore = externalItems.contains {
+            $0.app.owner == .store && !m.config.policy($0.id).star
+        }
 
         VStack(alignment: .leading, spacing: 16) {
             if !directItems.isEmpty {
@@ -510,6 +573,14 @@ struct Dashboard: View {
                             .monospacedDigit()
                             .foregroundStyle(c.tertiary)
                         Spacer(minLength: 8)
+                        if hasUnstarredStore {
+                            ignoreAppStoreButton(compactRow: compactRow)
+                        }
+                        if hasUnstarredStore && hasAppStoreItems {
+                            Text("·")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(c.tertiary)
+                        }
                         if hasAppStoreItems {
                             Button {
                                 m.openAppStoreUpdates()
@@ -533,8 +604,33 @@ struct Dashboard: View {
         }
     }
 
+    private func ignoreAppStoreButton(compactRow: Bool) -> some View {
+        Button {
+            m.setIgnoreAppStore(true)
+        } label: {
+            HStack(spacing: 3.5) {
+                Image(systemName: "eye.slash")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(
+                    compactRow
+                        ? m.t("屏蔽商店", "Mute Store")
+                        : m.t("忽略商店应用", "Ignore App Store")
+                )
+                .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(c.secondary)
+        }
+        .buttonStyle(.plain)
+        .help(
+            m.t(
+                "忽略未星标的 Mac App Store 应用更新，可随时在设置或「已暂停或锁定」恢复",
+                "Ignore unstarred Mac App Store apps; restore anytime in Settings or On hold"
+            )
+        )
+    }
+
     private func appCard(items: [Finding], compactRow: Bool) -> some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, f in
                 AppRow(f: f, compact: compactRow)
                 if index < items.count - 1 {
@@ -571,7 +667,11 @@ struct Dashboard: View {
                 PulseSegmentOption(value: 0, label: m.t("全部", "All")),
                 PulseSegmentOption(value: 1, label: m.t("已是最新", "Current")),
                 PulseSegmentOption(value: 2, label: m.t("待确认", "Unconfirmed")),
-                PulseSegmentOption(value: 3, label: m.t("已暂停或锁定", "On hold")),
+                PulseSegmentOption(
+                    value: 3,
+                    label: m.t("已暂停或锁定", "On hold"),
+                    badge: m.heldOrPausedCount
+                ),
             ]
         case .sources:
             [
@@ -730,7 +830,7 @@ struct AppRow: View {
     @LocalState private var hovered = false
 
     private var hasUpdate: Bool {
-        [.available, .published].contains(f.status) && !f.outdated && f.release != nil
+        !m.isHeldOrPaused(f) && [.available, .published].contains(f.status) && !f.outdated && f.release != nil
     }
 
     private var isWarningStatus: Bool {
@@ -909,7 +1009,18 @@ struct AppRow: View {
             }
             Button(m.t("检查此应用", "Check this app")) { m.refresh(online: true, only: f.id) }
             Button(m.t("切换星标", "Toggle star")) { m.star(f.id) }
+            Divider()
+            if hasUpdate, let r = f.release {
+                Button(m.t("跳过版本 \(r.version)", "Skip version \(r.version)")) { m.skipRelease(f) }
+            }
+            let p = m.config.policy(f.id)
+            if p.paused || p.locked || (!p.skip.isEmpty && p.skip == f.release?.key) {
+                Button(m.t("恢复更新检查", "Resume update checks")) { m.resumeApp(f) }
+            } else if !(m.config.ignoreAppStore && f.app.owner == .store && !p.star) {
+                Button(m.t("暂停检查（不关注）", "Pause checks (ignore)")) { m.pauseApp(f) }
+            }
             if !f.page.isEmpty && f.app.owner != .managed {
+                Divider()
                 Button(m.t("前往官网", "Official page")) { m.open(f) }
             }
             if f.app.installed {
@@ -924,7 +1035,48 @@ struct AppRow: View {
     private func trailingColumn(isSelected: Bool, staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
         let c = m.ink
         if m.page == .overview || (m.page == .stars && hasUpdate) {
-            inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
+            HStack(spacing: 6) {
+                if m.page == .overview && hovered && !isActive && !isQueued {
+                    SymbolButton(
+                        ink: c,
+                        sign: "eye.slash",
+                        hint: m.t("忽略此应用（不再提示更新）", "Ignore app (pause checks)"),
+                        size: 26
+                    ) {
+                        m.pauseApp(f)
+                    }
+                }
+                inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
+            }
+        } else if m.page == .all && m.filter == 3 {
+            let p = m.config.policy(f.id)
+            let isIndividuallyHeld = p.paused || p.locked || (!p.skip.isEmpty && p.skip == f.release?.key)
+            HStack(spacing: 8) {
+                if isIndividuallyHeld {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("恢复", "Resume"),
+                        icon: "arrow.uturn.backward",
+                        kind: .subtle,
+                        size: .small
+                    ) {
+                        m.resumeApp(f)
+                    }
+                } else if m.config.ignoreAppStore && f.app.owner == .store && !p.star {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("单独关注", "Watch"),
+                        icon: "star",
+                        kind: .secondary,
+                        size: .small
+                    ) {
+                        m.star(f.id)
+                    }
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isSelected ? c.accent : c.tertiary)
+            }
         } else if m.canEnableOptionalFeed(f) {
             PulseButton(
                 ink: c,
