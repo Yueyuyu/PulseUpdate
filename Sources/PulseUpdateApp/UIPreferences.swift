@@ -38,7 +38,7 @@ struct Preferences: View {
                 }
                 Toggle(
                     m.t("登录时静默启动", "Launch silently at login"),
-                    isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: m.login))
+                    isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { m.login($0) }))
                 Toggle(
                     m.t("全局快捷键  ⌃⌥U  显示或隐藏窗口", "Global shortcut  ⌃⌥U  Show or hide window"), isOn: m.set(\.shortcut)
                 )
@@ -69,7 +69,7 @@ struct Preferences: View {
             }
             Toggle(
                 m.t("系统通知", "System notifications"),
-                isOn: Binding(get: { m.config.notifications }, set: m.permissions))
+                isOn: Binding(get: { m.config.notifications }, set: { m.permissions($0) }))
             Toggle(m.t("专注模式，仅提醒星标", "Focus on starred apps"), isOn: m.set(\.focus))
             Toggle(m.t("设置免打扰时段", "Quiet hours"), isOn: m.set(\.quiet))
             if m.config.quiet {
@@ -227,10 +227,10 @@ struct Intro: View {
                     Toggle(m.t("允许定期联网检查", "Enable periodic online checks"), isOn: m.set(\.automatic))
                     Toggle(
                         m.t("发送系统通知", "Allow notifications"),
-                        isOn: Binding(get: { m.config.notifications }, set: m.permissions))
+                        isOn: Binding(get: { m.config.notifications }, set: { m.permissions($0) }))
                     Toggle(
                         m.t("登录时静默启动", "Start at login"),
-                        isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: m.login))
+                        isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { m.login($0) }))
                 }
                 HStack {
                     Button(m.t("跳过", "Skip")) { finish() }.buttonStyle(.plain)
