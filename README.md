@@ -1,0 +1,63 @@
+# PulseUpdate
+
+[English](README_EN.md) · [产品方案](docs/PLAN.md) · [验收记录](docs/VERIFICATION.md) · [安全与恢复](SECURITY.md) · [规则说明](CONTRIBUTING.md)
+
+macOS 14 及以上版本的软件更新与版本管理中心。原生菜单栏与命令行共享检测、历史和安装策略。当前为本地开发版，提供 Apple Silicon 和 Intel 两种架构。未发布或公证。
+
+## 第一次使用
+
+1. 从构建目录打开 `dist/PulseUpdate.app`。首次启动只读本机应用元数据。跳过引导也能使用全部应用和搜索。
+2. 在「全部应用」中标星。按 ⌘R 或点「立即检查」访问相应的公开来源。Codex 的公开源默认关闭，进入详情单独开启。未经内置审核的通用更新源同样需按应用开启。
+3. 在「来源管理」查看失败、备用来源、版本不一致与上次成功时间。版本来自公开清单，商店地区、系统、架构及发布通道会影响结果。首屏仅列出确认有更新或新发布的项目。
+4. 详情支持独立检查间隔、正式版或预发布、延迟天数、退出后提醒、指定时段、锁定与跳过。星标默认 30 分钟，普通应用每天一次。自动检查默认关闭，开启后由菜单栏常驻进程调度。睡眠、断网、低电量和限流会延后检查。
+5. 「更新任务」将可核验安装包与原渠道更新分开。批量操作只下载并核验。确认应用已正常退出及归属后才可逐个安装。下载暂停后继续会重新下载。重要应用建议先核对数据兼容性和备份。
+6. 「版本历史」记录首次发现、本机变化、组件、来源、问题与操作。外部升级只记录发现时间。查看「设置」可切换主题、语言和代理。⌘, 打开设置，⌘0 找回主窗口，⌘Q 完全退出。可选全局快捷键为 ⌃⌥U。
+
+## 构建
+
+需具备 Swift 6、macOS SDK 和系统命令行开发工具。核心无第三方运行时依赖。版本以 `VERSION` 为准，打包时同步 Swift 常量、界面、CLI、Info.plist 和安装包名称。
+
+```sh
+./scripts/test.sh
+./scripts/build.sh debug
+./scripts/build_universal.sh
+./scripts/self_test.sh
+./scripts/self_test.sh --online
+```
+
+调试版输出至 `dist/debug`。通用版位于 `dist`，包含应用、独立 CLI、通用 DMG 和 `SHA256SUMS.txt`。在线自检会访问公开元数据，并对本机的 Notion 运行只读升级计划。没有安装 Notion 的机器请使用离线自检及 `verify-recipes`。测试数据在构建缓存或系统临时目录，测试不允许替换真实软件。
+
+默认用临时签名。`SIGN_IDENTITY` 可选择本机已配置的签名身份。可选开发证书脚本 `./scripts/setup_dev_cert.sh --generate` 只生成受口令保护的本地材料，手动选择是否导入。签名身份、证书与仓库发布流程相互独立。提供可信的 `RELEASE_REPO=owner/repo` 后，通用构建额外生成本地 Homebrew Cask 草稿。构建不创建仓库、不推送、不发布。
+
+## 命令行
+
+```sh
+dist/pulseupdate scan --json
+dist/pulseupdate check --json
+dist/pulseupdate check --app com.openai.codex --early --json
+dist/pulseupdate check --app notion.id
+dist/pulseupdate upgrade --app notion.id --dry-run --json
+dist/pulseupdate watch --once
+dist/pulseupdate verify-recipes
+dist/pulseupdate doctor
+dist/pulseupdate history
+dist/pulseupdate backups
+dist/pulseupdate subscribe --app gh:owner/project
+dist/pulseupdate unsubscribe --app gh:owner/project
+dist/pulseupdate export > settings-export.json
+dist/pulseupdate import --file settings-export.json
+```
+
+`scan` 不联网，会在 PulseUpdate 自己的数据库记录版本观察并可返回带时间的历史结果。`check` 检测当前副本，`--app` 可指定 Bundle ID 或精确路径。`--early` 仅本次允许查询 Codex 公开源。`watch` 每分钟核对到期策略，终端输出结果，系统通知由 GUI 负责。`verify-recipes` 主动访问内置和本机已配置的来源，包括可选的公开通道。使用 `--data-dir` 隔离本地记录时禁止安装。JSON 的 `canStage` 表示可进入校验，不代表已验证安装成功。
+
+真实写操作与恢复条件见 [安全说明](SECURITY.md)。请先在自有测试环境验证开发版。应用内入口比直接运行写入命令更适合检查每一步。
+
+## 数据与可选服务
+
+- 默认目录为 `~/Library/Application Support/PulseUpdate`。`settings.json` 为版本化设置，`radar.sqlite` 存放本地缓存和历史，`vault` 保存应用包。事件最多保留 5,000 条，界面和 CLI 返回最近 500 条。缓存超过 48 小时会提示过期。
+- 配置导入会备份原文件。导出剔除代理地址、远端规则信息与敏感授权，用户目录以 `~/` 表示。应用名、规则订阅和自定义路径仍可能属于隐私，分享前需审阅。密钥和 Webhook 地址只存本机钥匙串。
+- 「设置 → 网络与来源」可启用本机 Ollama 或自选 HTTPS Chat Completions 服务。摘要仅在手动点击后发送公开更新说明，可能产生费用。Webhook 单独开启，只发送软件名、版本和检测状态。隐私模式会静音并禁用摘要。默认不上传遥测。
+- 发布仓库未预置。设置官方仓库后，可查询稳定版、前往发布页，并对照用户选定的 `SHA256SUMS.txt` 验证相应 DMG。应用不会热替换自身。
+- 卸载前先关闭登录启动、删除可选凭据，确认不再需要备份后退出。移除应用不会自动删除历史数据。应用只修改自己的连接设置，不修改系统代理。
+
+采用 [MIT](LICENSE) 许可证。第三方应用、图标和商标归各权利人所有。
