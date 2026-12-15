@@ -22,47 +22,49 @@ struct Ink {
         Color(rgb: dark ? night : light, opacity: opacity)
     }
 
-    // Core Surfaces
-    var canvas: Color { color(0xF7F8FB, 0x12151A) }
-    var surface: Color { color(0xFFFFFF, 0x191D24) }
-    var surfaceElevated: Color { color(0xFFFFFF, 0x20252E) }
-    var surfaceSubtle: Color { color(0xEEF1F6, 0x222832) }
-    var sidebarFallback: Color { color(0xF1F3F8, 0x161A20) }
-    var sidebarOverlay: Color { color(0xF2F5FA, 0x151920, opacity: dark ? 0.72 : 0.62) }
-    var inspectorGround: Color { color(0xFBFCFE, 0x151920) }
+    // Core Surfaces — calm Sequoia-inspired neutral canvas & crisp elevated surfaces
+    var canvas: Color { color(0xF5F6F8, 0x101216) }
+    var surface: Color { color(0xFFFFFF, 0x171A20) }
+    var surfaceElevated: Color { color(0xFFFFFF, 0x1E222A) }
+    var surfaceSubtle: Color { color(0xECEEF2, 0x20242D) }
+    var sidebarFallback: Color { color(0xEFEFF4, 0x14171D) }
+    var sidebarOverlay: Color { color(0xF1F2F6, 0x14171D, opacity: dark ? 0.74 : 0.66) }
+    var inspectorGround: Color { color(0xFAFAFC, 0x13161C) }
 
     // Typography
-    var text: Color { color(0x111827, 0xF3F5F9) }
-    var secondary: Color { color(0x5B6474, 0x9CA6B8) }
-    var tertiary: Color { color(0x8A94A6, 0x6C7688) }
+    var text: Color { color(0x11151C, 0xF1F4F8) }
+    var secondary: Color { color(0x5E6675, 0x98A2B3) }
+    var tertiary: Color { color(0x8C95A6, 0x697384) }
 
-    // Borders & Dividers
-    var line: Color { color(0xE5E8EF, 0x262C36) }
-    var hairline: Color { color(0xDCE1EB, 0x2E3542) }
-    var sidebarLine: Color { color(0xDFE4ED, 0x252B35) }
-    var topRim: Color { Color.white.opacity(dark ? 0.06 : 0.85) }
-    var cardShadow: Color { Color.black.opacity(dark ? 0.28 : 0.045) }
+    // Borders & Dividers — whisper-quiet hairlines instead of heavy frames
+    var line: Color { color(0xE8EAF0, 0x232833) }
+    var hairline: Color { color(0xE1E4EC, 0x2A303C) }
+    var sidebarLine: Color { color(0xE2E5ED, 0x222731) }
+    var topRim: Color { Color.white.opacity(dark ? 0.06 : 0.88) }
+    var cardShadow: Color { Color.black.opacity(dark ? 0.24 : 0.032) }
 
-    // Brand Accent — Signal Cobalt
-    var accent: Color { color(0x2563EB, 0x3B82F6) }
-    var accentHover: Color { color(0x1D4ED8, 0x60A5FA) }
-    var accentText: Color { color(0x1D4ED8, 0x7AB4FF) }
-    var accentSoft: Color { color(0xE9F0FF, 0x1A2C4E) }
-    var accentBorder: Color { color(0xBFD4FF, 0x29467A) }
+    // Brand Accent — Refined Signal Cobalt
+    var accent: Color { color(0x2563EB, 0x4C8EFF) }
+    var accentHover: Color { color(0x1D4ED8, 0x6BA1FF) }
+    var accentText: Color { color(0x1D4ED8, 0x7EB4FF) }
+    var accentSoft: Color { color(0xEAF1FF, 0x1A2B4C) }
+    var accentBorder: Color { color(0xC7DBFF, 0x2A467A) }
     var onAccent: Color { .white }
 
     // Semantic Status
-    var verified: Color { color(0x0D8A63, 0x34D399) }
-    var verifiedSoft: Color { color(0xE6F6F0, 0x132E26) }
-    var warning: Color { color(0xB86209, 0xFBBF24) }
-    var warningSoft: Color { color(0xFEF3E2, 0x332512) }
+    var verified: Color { color(0x0E8A5F, 0x34D399) }
+    var verifiedSolid: Color { color(0x0E8A5F, 0x10B981) }
+    var verifiedSolidHover: Color { color(0x0A744F, 0x34D399) }
+    var verifiedSoft: Color { color(0xE7F6F0, 0x132D24) }
+    var warning: Color { color(0xB45B08, 0xF59E0B) }
+    var warningSoft: Color { color(0xFEF5E7, 0x2F2312) }
     var danger: Color { color(0xDC2626, 0xF87171) }
     var dangerSoft: Color { color(0xFDECEC, 0x381A1D) }
-    var star: Color { color(0xE08E00, 0xFBBF24) }
+    var star: Color { color(0xDDA000, 0xFBBF24) }
 
     // Scrim & Hover
-    var hover: Color { color(0x0F172A, 0xFFFFFF, opacity: dark ? 0.055 : 0.042) }
-    var pressed: Color { color(0x0F172A, 0xFFFFFF, opacity: dark ? 0.09 : 0.075) }
+    var hover: Color { color(0x0F172A, 0xFFFFFF, opacity: dark ? 0.05 : 0.036) }
+    var pressed: Color { color(0x0F172A, 0xFFFFFF, opacity: dark ? 0.085 : 0.068) }
     var veil: Color { Color.black.opacity(dark ? 0.54 : 0.22) }
 }
 
@@ -278,6 +280,7 @@ struct RadarMark: View {
 
 enum PulseButtonKind {
     case primary
+    case ready
     case secondary
     case subtle
     case ghost
@@ -292,7 +295,7 @@ enum PulseButtonSize {
 
     var height: CGFloat {
         switch self {
-        case .small: 26
+        case .small: 27
         case .regular: 30
         case .large: 34
         }
@@ -301,7 +304,7 @@ enum PulseButtonSize {
     var fontSize: CGFloat {
         switch self {
         case .small: 12
-        case .regular: 13
+        case .regular: 12.5
         case .large: 13.5
         }
     }
@@ -316,9 +319,9 @@ enum PulseButtonSize {
 
     var radius: CGFloat {
         switch self {
-        case .small: 7
-        case .regular: 8
-        case .large: 9
+        case .small: 7.5
+        case .regular: 8.5
+        case .large: 9.5
         }
     }
 }
@@ -350,8 +353,9 @@ struct PulseButton: View {
 
     private var foreground: Color {
         switch kind {
-        case .primary: ink.onAccent
-        case .secondary, .ghost: ink.text
+        case .primary, .ready: ink.onAccent
+        case .secondary: ink.text.opacity(0.88)
+        case .ghost: ink.secondary
         case .subtle: ink.accentText
         case .verified: ink.verified
         case .danger: ink.danger
@@ -361,8 +365,10 @@ struct PulseButton: View {
     private var background: Color {
         switch kind {
         case .primary: hovered && !disabled ? ink.accentHover : ink.accent
+        case .ready: hovered && !disabled ? ink.verifiedSolidHover : ink.verifiedSolid
         case .secondary: hovered && !disabled ? ink.surfaceSubtle : ink.surface
-        case .subtle: hovered && !disabled ? ink.accentSoft.opacity(0.95) : ink.accentSoft
+        case .subtle:
+            hovered && !disabled ? ink.accentSoft.opacity(0.95) : ink.accentSoft.opacity(ink.dark ? 0.85 : 0.78)
         case .ghost: hovered && !disabled ? ink.hover : .clear
         case .verified: hovered && !disabled ? ink.verifiedSoft.opacity(0.95) : ink.verifiedSoft
         case .danger: hovered && !disabled ? ink.dangerSoft.opacity(0.95) : ink.dangerSoft
@@ -371,12 +377,12 @@ struct PulseButton: View {
 
     private var border: Color {
         switch kind {
-        case .primary: Color.white.opacity(ink.dark ? 0.12 : 0.18)
-        case .secondary: hovered && !disabled ? ink.tertiary.opacity(0.45) : ink.hairline
-        case .subtle: ink.accentBorder.opacity(hovered && !disabled ? 0.85 : 0.55)
+        case .primary, .ready: Color.white.opacity(ink.dark ? 0.12 : 0.18)
+        case .secondary: hovered && !disabled ? ink.tertiary.opacity(0.42) : ink.line
+        case .subtle: ink.accentBorder.opacity(hovered && !disabled ? 0.8 : 0.45)
         case .ghost: .clear
-        case .verified: ink.verified.opacity(0.24)
-        case .danger: ink.danger.opacity(0.24)
+        case .verified: ink.verified.opacity(0.22)
+        case .danger: ink.danger.opacity(0.22)
         }
     }
 
@@ -389,7 +395,12 @@ struct PulseButton: View {
                 }
                 if !title.isEmpty {
                     Text(title)
-                        .font(.system(size: size.fontSize, weight: kind == .primary ? .semibold : .medium))
+                        .font(
+                            .system(
+                                size: size.fontSize,
+                                weight: (kind == .primary || kind == .ready) ? .semibold : .medium
+                            )
+                        )
                         .lineLimit(1)
                         .fixedSize(horizontal: !fullWidth, vertical: true)
                 }
@@ -408,7 +419,9 @@ struct PulseButton: View {
                     .strokeBorder(border, lineWidth: 1)
             )
             .shadow(
-                color: kind == .primary ? ink.accent.opacity(ink.dark ? 0.25 : 0.18) : .clear,
+                color: kind == .primary
+                    ? ink.accent.opacity(ink.dark ? 0.24 : 0.16)
+                    : (kind == .ready ? ink.verifiedSolid.opacity(ink.dark ? 0.24 : 0.16) : .clear),
                 radius: 4, y: 1.5
             )
         }
@@ -752,12 +765,12 @@ struct SurfaceCard<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(padding)
-        .background(ink.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(ink.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ink.hairline, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(ink.line, lineWidth: 1)
         )
-        .shadow(color: ink.cardShadow, radius: 5, y: 2)
+        .shadow(color: ink.cardShadow, radius: 4, y: 1.5)
     }
 }
 
@@ -779,10 +792,10 @@ struct SettingsGroup<Content: View>: View {
                 content()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ink.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(ink.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(ink.hairline, lineWidth: 1)
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(ink.line, lineWidth: 1)
             )
             .shadow(color: ink.cardShadow, radius: 4, y: 1.5)
             if !footer.isEmpty {

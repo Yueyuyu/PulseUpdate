@@ -76,10 +76,7 @@ struct Inspector: View {
     private var c: Ink { m.ink }
 
     private var hasUpdate: Bool {
-        if let r = f.release, r.version != f.app.version && f.status != .unknown && !f.outdated {
-            return true
-        }
-        return false
+        [.available, .published].contains(f.status) && !f.outdated && f.release != nil
     }
 
     private var isWarning: Bool {
@@ -262,13 +259,17 @@ struct Inspector: View {
                     .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(c.text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
                 }
 
                 if let r = f.release {
                     let compareSymbol =
                         f.status == .unknown || f.status == .conflict
                         ? "arrow.left.arrow.right"
-                        : (f.status == .current ? "equal" : "arrow.right")
+                        : (f.status == .current
+                            ? "equal"
+                            : (f.status == .newerLocal ? "greaterthan" : "arrow.right"))
                     let publishedColor: Color =
                         isWarning
                         ? c.warning
@@ -286,26 +287,24 @@ struct Inspector: View {
                             .font(.system(size: 15, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle(publishedColor)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.78)
                     }
                 }
 
                 Spacer(minLength: 4)
 
-                if let r = f.release, !r.date.isEmpty {
+                if !embedded, let r = f.release, !r.date.isEmpty {
                     VStack(alignment: .trailing, spacing: 2) {
                         Text(m.t("发布时间", "Published"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(c.tertiary)
-                        Text(
-                            embedded
-                                ? DateFormatHelper.compactPublished(r.date, zh: m.zh)
-                                : DateFormatHelper.published(r.date, zh: m.zh)
-                        )
-                        .font(.system(size: 12, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(c.secondary)
-                        .lineLimit(1)
-                        .multilineTextAlignment(.trailing)
+                        Text(DateFormatHelper.published(r.date, zh: m.zh))
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(c.secondary)
+                            .lineLimit(1)
+                            .multilineTextAlignment(.trailing)
                     }
                     .fixedSize()
                 }
@@ -340,7 +339,7 @@ struct Inspector: View {
                         ink: c,
                         title: running ? m.t("退出并安装", "Quit & install") : m.t("立即安装", "Install now"),
                         icon: "checkmark.circle.fill",
-                        kind: .primary,
+                        kind: .ready,
                         size: .regular,
                         disabled: m.installing || m.active != nil
                     ) {

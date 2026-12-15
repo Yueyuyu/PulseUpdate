@@ -78,7 +78,20 @@ enum Page: String, CaseIterable {
             let p = config.policy(f.id)
             return !p.paused && !p.locked && !f.outdated && p.skip != f.release?.key
                 && [.available, .published].contains(f.status)
-        }.sorted { config.policy($0.id).star && !config.policy($1.id).star }
+        }.sorted { lhs, rhs in
+            let lRank = updatePriorityRank(lhs)
+            let rRank = updatePriorityRank(rhs)
+            if lRank != rRank { return lRank < rRank }
+            return lhs.app.name.localizedCaseInsensitiveCompare(rhs.app.name) == .orderedAscending
+        }
+    }
+    private func updatePriorityRank(_ f: Finding) -> Int {
+        let isStaged = stagedBackup(for: f) != nil
+        let isStarred = config.policy(f.id).star
+        let isLocal = f.upgradeMethod.isLocalInstall
+        if isStaged { return isStarred ? 0 : 1 }
+        if isLocal { return isStarred ? 2 : 3 }
+        return isStarred ? 4 : 5
     }
     var stars: [Finding] { apps.filter { config.policy($0.id).star } }
     var issues: [Finding] {
@@ -89,7 +102,12 @@ enum Page: String, CaseIterable {
     }
     var verifiableCount: Int { updates.filter(\.canStage).count }
     var localUpgradeCount: Int { updates.filter { $0.upgradeMethod.isLocalInstall }.count }
+    var stagedReadyCount: Int { vault.filter { $0.state == "staged" }.count }
+    var activeTaskCount: Int { stagedReadyCount + (active == nil ? 0 : 1) + queue.count }
     var actionableTasksCount: Int { vault.count + (active == nil ? 0 : 1) + queue.count }
+    var pendingLocalDownloadCount: Int {
+        updates.filter { $0.upgradeMethod.isLocalInstall && stagedBackup(for: $0) == nil }.count
+    }
     func stagedBackup(for f: Finding) -> Backup? {
         vault.first {
             $0.state == "staged" && $0.app.path == f.id
@@ -159,11 +177,11 @@ enum Page: String, CaseIterable {
     }
     func upgradeMethodLabel(_ f: Finding) -> String {
         switch f.upgradeMethod {
-        case .verifiedPackage: t("官方可核验包", "Verified package")
-        case .signedDirect: t("官方签名直装", "Official direct DMG/ZIP")
-        case .homebrewCask: "Homebrew Cask"
+        case .verifiedPackage: t("官方核验包", "Verified")
+        case .signedDirect: t("官方直装", "Direct")
+        case .homebrewCask: "Homebrew"
         case .homebrewFormula: "Homebrew"
-        case .npmGlobal: "npm CLI"
+        case .npmGlobal: "npm"
         case .masCLI: "App Store (mas)"
         case .appStore: "App Store"
         case .manual: channel(f.app)

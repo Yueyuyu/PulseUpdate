@@ -86,27 +86,27 @@ struct Dashboard: View {
             .foregroundStyle(c.text)
         }
         .background(c.canvas)
-        .overlay(alignment: .top) {
+        .overlay(alignment: .bottom) {
             if !m.toast.isEmpty {
                 HStack(spacing: 7) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(c.verified)
                     Text(m.toast)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12.5, weight: .medium))
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(c.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(c.surfaceElevated, in: Capsule())
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    Capsule()
                         .strokeBorder(c.hairline, lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(c.dark ? 0.45 : 0.14), radius: 12, y: 5)
+                .shadow(color: Color.black.opacity(c.dark ? 0.45 : 0.14), radius: 12, y: 4)
                 .foregroundStyle(c.text)
-                .padding(.top, 16)
+                .padding(.bottom, 46)
                 .allowsHitTesting(false)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .disabled(m.step > 0)
@@ -246,25 +246,26 @@ struct Dashboard: View {
         }
     }
 
-    private func navCount(_ p: Page) -> Int {
+    private func navIndicator(_ p: Page) -> SidebarBadge {
         switch p {
-        case .overview: m.updates.count
-        case .stars: m.stars.count
-        case .tasks: m.actionableTasksCount
-        case .sources: m.issues.count
-        default: 0
+        case .overview:
+            return m.updates.count > 0 ? .count(m.updates.count) : .none
+        case .tasks:
+            return m.activeTaskCount > 0 ? .dot(c.verified) : .none
+        case .sources:
+            return m.issues.count > 0 ? .dot(c.warning) : .none
+        default:
+            return .none
         }
     }
 
     private func navItem(_ p: Page) -> some View {
         let selected = m.page == p
-        let count = navCount(p)
         return SidebarNavRow(
             ink: c,
             title: m.title(p),
             symbol: p.symbol,
-            count: count,
-            isWarning: p == .sources,
+            badge: navIndicator(p),
             isSelected: selected
         ) {
             m.go(p)
@@ -302,7 +303,7 @@ struct Dashboard: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(showBack ? (m.current?.app.name ?? m.title(m.page)) : m.title(m.page))
-                    .font(.system(size: 20, weight: .bold))
+                    .font(.system(size: 19, weight: .bold))
                     .tracking(-0.3)
                     .foregroundStyle(c.text)
                     .lineLimit(1)
@@ -312,23 +313,23 @@ struct Dashboard: View {
                         m.t("上次检查 ", "Checked ") + DateFormatHelper.stamp($0, zh: m.zh)
                     } ?? m.t("尚未联网检查 · 仅本机扫描", "Local scan only · not checked online")
                 )
-                .font(.system(size: 12))
+                .font(.system(size: 11.5))
                 .monospacedDigit()
-                .foregroundStyle(c.secondary)
+                .foregroundStyle(c.tertiary)
             }
 
             Spacer(minLength: 10)
 
             if !showBack && ![.tasks, .settings].contains(m.page) {
                 PulseSearchField(ink: c, placeholder: m.t("搜索应用或标识", "Search apps"), text: $m.query)
-                    .frame(width: 192)
+                    .frame(width: 186)
             }
 
             PulseButton(
                 ink: c,
-                title: m.busy ? m.t("停止", "Stop") : m.t("立即检查", "Check now"),
+                title: m.busy ? m.t("停止", "Stop") : m.t("检查更新", "Check"),
                 icon: m.busy ? "stop.fill" : "arrow.clockwise",
-                kind: m.busy ? .secondary : .primary,
+                kind: .secondary,
                 size: .regular
             ) {
                 if m.busy {
@@ -341,8 +342,8 @@ struct Dashboard: View {
             .accessibilityIdentifier("check")
         }
         .padding(.horizontal, 24)
-        .padding(.top, 18)
-        .padding(.bottom, 14)
+        .padding(.top, 16)
+        .padding(.bottom, 13)
         .background(c.surface)
     }
 
@@ -353,25 +354,25 @@ struct Dashboard: View {
             if m.busy {
                 ProgressView()
                     .controlSize(.small)
-                    .scaleEffect(0.78)
+                    .scaleEffect(0.76)
                 Text(m.t("正在检查官方来源…", "Checking official sources…"))
                     .foregroundStyle(c.accentText)
             } else {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(m.issues.isEmpty ? c.verified : c.warning)
-                        .frame(width: 6.5, height: 6.5)
-                    Text(m.t("已识别 \(m.apps.count) 项", "\(m.apps.count) detected"))
-                        .monospacedDigit()
-                }
+                Text(m.t("已识别 \(m.apps.count) 个应用", "\(m.apps.count) apps"))
+                    .monospacedDigit()
+                    .foregroundStyle(c.tertiary)
                 if !m.issues.isEmpty {
-                    Text("·").foregroundStyle(c.tertiary)
+                    Text("·").foregroundStyle(c.tertiary.opacity(0.6))
                     Button {
                         m.go(.sources)
                     } label: {
-                        Text(m.t("\(m.issues.count) 项来源提示", "\(m.issues.count) source notices"))
-                            .fontWeight(.medium)
-                            .foregroundStyle(c.warning)
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(c.warning)
+                                .frame(width: 5.5, height: 5.5)
+                            Text(m.t("\(m.issues.count) 项来源待查", "\(m.issues.count) source notices"))
+                                .foregroundStyle(c.secondary)
+                        }
                     }
                     .buttonStyle(.plain)
                 }
@@ -393,13 +394,13 @@ struct Dashboard: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: m.config.focus ? "moon.fill" : "moon")
-                        .font(.system(size: 11.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                     Text(m.config.focus ? m.t("仅提醒星标", "Starred only") : m.t("专注模式", "Focus"))
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                 }
                 .foregroundStyle(m.config.focus ? c.accentText : c.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
                 .background(
                     m.config.focus ? c.accentSoft : .clear,
                     in: RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -407,10 +408,10 @@ struct Dashboard: View {
             }
             .buttonStyle(.plain)
         }
-        .font(.system(size: 12))
+        .font(.system(size: 11.5))
         .foregroundStyle(c.secondary)
         .padding(.horizontal, 20)
-        .frame(height: 36)
+        .frame(height: 33)
         .background(c.surface)
         .overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 1) }
         .clipped()
@@ -420,10 +421,6 @@ struct Dashboard: View {
 
     private func list(compactRow: Bool) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            if m.page == .overview && (m.lastCheck != nil || !m.updates.isEmpty) {
-                overviewSummaryStrip
-            }
-
             if m.page == .stars {
                 Subscriptions()
             }
@@ -439,11 +436,18 @@ struct Dashboard: View {
                     )
                     Spacer(minLength: 8)
                     if m.page == .overview && m.localUpgradeCount > 0 {
+                        let pendingDownloads = m.pendingLocalDownloadCount
+                        let isReadyOnly = pendingDownloads == 0 && m.stagedReadyCount > 0
+                        let ctaTitle: String = {
+                            if m.active != nil { return m.t("更新进行中…", "Updating…") }
+                            if isReadyOnly { return m.t("安装已就绪", "Install ready") }
+                            return m.t("一键更新 \(pendingDownloads) 项", "Update \(pendingDownloads)")
+                        }()
                         PulseButton(
                             ink: c,
-                            title: m.active != nil ? m.t("更新进行中…", "Updating…") : m.t("全部更新", "Update all"),
-                            icon: "arrow.down.circle.fill",
-                            kind: .primary,
+                            title: ctaTitle,
+                            icon: isReadyOnly ? "checkmark.circle.fill" : "arrow.down.circle.fill",
+                            kind: isReadyOnly ? .ready : .primary,
                             size: .small,
                             disabled: m.active != nil || m.installing
                         ) {
@@ -455,59 +459,99 @@ struct Dashboard: View {
 
             if m.shown.isEmpty {
                 emptyContent
+            } else if m.page == .overview && m.filter == 0 {
+                groupedOverviewList(compactRow: compactRow)
             } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(m.shown.enumerated()), id: \.element.id) { index, f in
-                        AppRow(f: f, compact: compactRow)
-                        if index < m.shown.count - 1 {
-                            Rectangle()
-                                .fill(c.line)
-                                .frame(height: 1)
-                                .padding(.leading, compactRow ? 56 : 64)
-                        }
-                    }
-                }
-                .background(c.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(c.hairline, lineWidth: 1)
-                )
-                .shadow(color: c.cardShadow, radius: 5, y: 2)
+                appCard(items: m.shown, compactRow: compactRow)
             }
         }
     }
 
-    private var overviewSummaryStrip: some View {
-        HStack(spacing: 10) {
-            SummaryMetricTile(
-                ink: c,
-                title: m.t("待更新", "Updates"),
-                value: "\(m.updates.count)",
-                accent: c.accent,
-                active: m.filter == 0
-            ) {
-                m.filter = 0
+    @ViewBuilder
+    private func groupedOverviewList(compactRow: Bool) -> some View {
+        let directItems = m.shown.filter { $0.upgradeMethod.isLocalInstall }
+        let externalItems = m.shown.filter { !$0.upgradeMethod.isLocalInstall }
+        let hasAppStoreItems = externalItems.contains { $0.upgradeMethod == .appStore }
+
+        VStack(alignment: .leading, spacing: 16) {
+            if !directItems.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        Text(m.t("可直接更新", "Ready to update"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(c.secondary)
+                        Text("\(directItems.count)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(c.accentText)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(c.accentSoft, in: Capsule())
+                        Spacer(minLength: 8)
+                        Text(m.t("官方签名核验 · 自动备份回滚", "Signature verified · Auto rollback"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(c.tertiary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 4)
+
+                    appCard(items: directItems, compactRow: compactRow)
+                }
             }
-            SummaryMetricTile(
-                ink: c,
-                title: m.t("可本地一键更新", "Direct local update"),
-                value: "\(m.localUpgradeCount)",
-                accent: c.verified,
-                active: m.filter == 1
-            ) {
-                m.filter = 1
-            }
-            SummaryMetricTile(
-                ink: c,
-                title: m.t("来源提示", "Notices"),
-                value: "\(m.issues.count)",
-                accent: m.issues.isEmpty ? c.secondary : c.warning,
-                active: false
-            ) {
-                m.go(.sources)
+
+            if !externalItems.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 7) {
+                        Text(m.t("商店与官网渠道", "App Store & manual"))
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(c.secondary)
+                        Text("\(externalItems.count)")
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(c.tertiary)
+                        Spacer(minLength: 8)
+                        if hasAppStoreItems {
+                            Button {
+                                m.openAppStoreUpdates()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(m.t("打开 App Store", "Open App Store"))
+                                        .font(.system(size: 11.5, weight: .medium))
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                }
+                                .foregroundStyle(c.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+
+                    appCard(items: externalItems, compactRow: compactRow)
+                }
             }
         }
+    }
+
+    private func appCard(items: [Finding], compactRow: Bool) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, f in
+                AppRow(f: f, compact: compactRow)
+                if index < items.count - 1 {
+                    Rectangle()
+                        .fill(c.line.opacity(0.85))
+                        .frame(height: 1)
+                        .padding(.leading, compactRow ? 56 : 62)
+                }
+            }
+        }
+        .background(c.surface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(c.line, lineWidth: 1)
+        )
+        .shadow(color: c.cardShadow, radius: 4, y: 1.5)
     }
 
     private func pageFilterOptions() -> [PulseSegmentOption<Int>] {
@@ -516,9 +560,9 @@ struct Dashboard: View {
             [
                 PulseSegmentOption(value: 0, label: m.t("全部", "All"), badge: m.updates.count),
                 PulseSegmentOption(
-                    value: 1, label: m.t("本地直装", "Direct update"), badge: m.localUpgradeCount),
+                    value: 1, label: m.t("可直接更新", "Direct"), badge: m.localUpgradeCount),
                 PulseSegmentOption(
-                    value: 2, label: m.t("商店 / 其他", "Store & other"),
+                    value: 2, label: m.t("商店与官网", "Store & other"),
                     badge: max(0, m.updates.count - m.localUpgradeCount)
                 ),
             ]
@@ -569,12 +613,17 @@ struct Dashboard: View {
 
 // MARK: - Sidebar Subviews
 
+private enum SidebarBadge {
+    case none
+    case count(Int)
+    case dot(Color)
+}
+
 private struct SidebarNavRow: View {
     let ink: Ink
     let title: String
     let symbol: String
-    let count: Int
-    let isWarning: Bool
+    let badge: SidebarBadge
     let isSelected: Bool
     let action: () -> Void
     @LocalState private var hovered = false
@@ -583,36 +632,42 @@ private struct SidebarNavRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: symbol)
-                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
                     .frame(width: 18)
                     .foregroundStyle(isSelected ? ink.accent : ink.secondary)
 
                 Text(title)
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? ink.text : ink.text.opacity(0.88))
+                    .foregroundStyle(isSelected ? ink.text : ink.text.opacity(0.86))
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                if count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 11.5, weight: .semibold))
+                switch badge {
+                case .none:
+                    EmptyView()
+                case .count(let n) where n > 0:
+                    Text("\(n)")
+                        .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(
-                            isWarning ? ink.warning : (isSelected ? ink.accentText : ink.secondary)
-                        )
+                        .foregroundStyle(isSelected ? ink.accentText : ink.secondary)
                         .padding(.horizontal, 6.5)
                         .padding(.vertical, 2)
                         .background(
-                            isWarning
-                                ? ink.warningSoft
-                                : (isSelected ? ink.surface : ink.surfaceSubtle.opacity(0.9)),
+                            isSelected ? ink.surface : ink.surfaceSubtle.opacity(0.95),
                             in: Capsule()
                         )
+                case .dot(let color):
+                    Circle()
+                        .fill(color)
+                        .frame(width: 6.5, height: 6.5)
+                        .padding(.trailing, 3)
+                default:
+                    EmptyView()
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 32)
+            .frame(height: 31)
             .background(
                 isSelected ? ink.accentSoft : (hovered ? ink.hover : .clear),
                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -640,20 +695,21 @@ private struct PinnedRow: View {
             }
         } label: {
             HStack(spacing: 8) {
-                CleanAppIcon(f: f, size: 20)
+                CleanAppIcon(f: f, size: 19)
                 Text(f.app.name)
                     .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? c.text : c.text.opacity(0.86))
+                    .foregroundStyle(isSelected ? c.text : c.text.opacity(0.84))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if [.available, .published].contains(f.status) && !f.outdated {
                     Circle()
-                        .fill(c.accent)
-                        .frame(width: 6.5, height: 6.5)
+                        .fill(m.stagedBackup(for: f) != nil ? c.verified : c.accent)
+                        .frame(width: 5.5, height: 5.5)
+                        .padding(.trailing, 3)
                 }
             }
             .padding(.horizontal, 10)
-            .frame(height: 29)
+            .frame(height: 28)
             .background(
                 isSelected ? c.accentSoft : (hovered ? c.hover : .clear),
                 in: RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -661,48 +717,6 @@ private struct PinnedRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-    }
-}
-
-private struct SummaryMetricTile: View {
-    let ink: Ink
-    let title: String
-    let value: String
-    let accent: Color
-    let active: Bool
-    let action: () -> Void
-    @LocalState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ink.secondary)
-                    .lineLimit(1)
-                Text(value)
-                    .font(.system(size: 20, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(accent)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                active
-                    ? ink.accentSoft.opacity(ink.dark ? 0.55 : 0.65)
-                    : (hovered ? ink.surfaceElevated : ink.surface),
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(active ? ink.accentBorder : ink.hairline, lineWidth: 1)
-            )
-            .shadow(color: ink.cardShadow, radius: 4, y: 1.5)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(Press())
         .onHover { hovered = $0 }
     }
 }
@@ -716,10 +730,7 @@ struct AppRow: View {
     @LocalState private var hovered = false
 
     private var hasUpdate: Bool {
-        if let r = f.release, r.version != f.app.version && f.status != .unknown && !f.outdated {
-            return true
-        }
-        return false
+        [.available, .published].contains(f.status) && !f.outdated && f.release != nil
     }
 
     private var isWarningStatus: Bool {
@@ -737,38 +748,40 @@ struct AppRow: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                CleanAppIcon(f: f, size: compact ? 34 : 38)
+                CleanAppIcon(f: f, size: compact ? 34 : 36)
 
-                VStack(alignment: .leading, spacing: 3.5) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 5) {
                         Text(f.app.name)
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(c.text)
                             .lineLimit(1)
 
                         if f.release?.security == true && hasUpdate {
                             SemanticPill(
-                                text: m.t("重要", "Security"),
+                                text: m.t("安全", "Security"),
                                 foreground: c.danger,
                                 background: c.dangerSoft
                             )
                         }
 
-                        Button {
-                            m.star(f.id)
-                        } label: {
-                            Image(systemName: isStarred ? "star.fill" : "star")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(isStarred ? c.star : c.tertiary.opacity(hovered ? 0.9 : 0.38))
-                                .frame(width: 20, height: 20)
+                        if isStarred || hovered {
+                            Button {
+                                m.star(f.id)
+                            } label: {
+                                Image(systemName: isStarred ? "star.fill" : "star")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(isStarred ? c.star : c.tertiary.opacity(0.75))
+                                    .frame(width: 18, height: 18)
+                            }
+                            .buttonStyle(.plain)
+                            .help(m.t("切换星标", "Toggle star"))
+                            .accessibilityLabel(m.t("切换星标", "Toggle star"))
                         }
-                        .buttonStyle(.plain)
-                        .help(m.t("切换星标", "Toggle star"))
-                        .accessibilityLabel(m.t("切换星标", "Toggle star"))
                     }
 
-                    // Version transition line
-                    HStack(spacing: 6) {
+                    // Clean version transition line (timestamps stay inside Inspector)
+                    HStack(spacing: 5.5) {
                         if !f.app.version.isEmpty {
                             Text(f.app.version)
                                 .foregroundStyle(c.secondary)
@@ -782,7 +795,7 @@ struct AppRow: View {
 
                         if hasUpdate, let r = f.release {
                             Image(systemName: "arrow.right")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 9.5, weight: .semibold))
                                 .foregroundStyle(c.tertiary)
                             Text(r.version)
                                 .foregroundStyle(c.accentText)
@@ -790,18 +803,18 @@ struct AppRow: View {
                         }
 
                         if !compact && m.page == .overview {
-                            Text("·").foregroundStyle(c.tertiary)
-                            Text(m.upgradeMethodLabel(f))
-                                .foregroundStyle(f.upgradeMethod.isLocalInstall ? c.verified : c.tertiary)
-                                .fontWeight(f.upgradeMethod.isLocalInstall ? .medium : .regular)
-                            if let dateStr = f.release?.date, !dateStr.isEmpty {
-                                Text("·").foregroundStyle(c.tertiary)
-                                Text(DateFormatHelper.compactPublished(dateStr, zh: m.zh))
+                            Text("·").foregroundStyle(c.tertiary.opacity(0.65))
+                            if staged != nil {
+                                Text(m.t("已核验 · 待安装", "Verified · Ready"))
+                                    .foregroundStyle(c.verified)
+                                    .fontWeight(.medium)
+                            } else {
+                                Text(m.upgradeMethodLabel(f))
                                     .foregroundStyle(c.tertiary)
                             }
                         }
                     }
-                    .font(.system(size: 12.5))
+                    .font(.system(size: 12))
                     .monospacedDigit()
                     .lineLimit(1)
 
@@ -867,16 +880,16 @@ struct AppRow: View {
                     }
                 }
                 .padding(.leading, compact ? 46 : 50)
-            } else if let outcome, !outcome.isEmpty, m.page == .overview {
+            } else if let outcome, !outcome.isEmpty, m.page == .overview, staged == nil {
                 Text(outcome)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(staged != nil ? c.verified : c.warning)
-                    .padding(.leading, compact ? 46 : 50)
+                    .foregroundStyle(c.warning)
+                    .padding(.leading, compact ? 46 : 48)
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, compact ? 10 : 12)
-        .frame(minHeight: compact ? 58 : 66)
+        .padding(.vertical, compact ? 9 : 11)
+        .frame(minHeight: compact ? 54 : 60)
         .background(
             isSelected ? c.accentSoft.opacity(c.dark ? 0.55 : 0.72) : (hovered ? c.hover : .clear)
         )
@@ -911,32 +924,18 @@ struct AppRow: View {
     private func trailingColumn(isSelected: Bool, staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
         let c = m.ink
         if m.page == .overview || (m.page == .stars && hasUpdate) {
-            HStack(spacing: 10) {
-                inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? c.accent : c.tertiary)
-                    .frame(width: 10)
-            }
+            inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
         } else if m.canEnableOptionalFeed(f) {
-            HStack(spacing: 10) {
-                PulseButton(
-                    ink: c,
-                    title: m.t("启用检测", "Enable"),
-                    icon: "antenna.radiowaves.left.and.right",
-                    kind: .subtle,
-                    size: .small,
-                    fixedWidth: compact ? 90 : 98,
-                    disabled: m.busy
-                ) {
-                    m.enableOptionalFeed(f)
-                }
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? c.accent : c.tertiary)
-                    .frame(width: 10)
+            PulseButton(
+                ink: c,
+                title: m.t("启用检测", "Enable"),
+                icon: "antenna.radiowaves.left.and.right",
+                kind: .subtle,
+                size: .small,
+                fixedWidth: compact ? 88 : 96,
+                disabled: m.busy
+            ) {
+                m.enableOptionalFeed(f)
             }
         } else {
             HStack(spacing: 8) {
@@ -987,7 +986,7 @@ struct AppRow: View {
     @ViewBuilder
     private func inlineUpgradeAction(staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
         let c = m.ink
-        let buttonWidth: CGFloat = compact ? 90 : 98
+        let buttonWidth: CGFloat = compact ? 88 : 96
         if isActive {
             HStack(spacing: 5) {
                 if f.upgradeMethod.isPackageDownload {
@@ -1013,7 +1012,7 @@ struct AppRow: View {
                 ink: c,
                 title: running ? m.t("退出并安装", "Quit & install") : m.t("立即安装", "Install"),
                 icon: "checkmark.circle.fill",
-                kind: .primary,
+                kind: .ready,
                 size: .small,
                 fixedWidth: buttonWidth,
                 disabled: m.installing || m.active != nil
@@ -1041,8 +1040,8 @@ struct AppRow: View {
             case .appStore:
                 PulseButton(
                     ink: c,
-                    title: m.t("商店更新", "App Store"),
-                    icon: "bag",
+                    title: m.t("商店", "Store"),
+                    trailingIcon: "arrow.up.right",
                     kind: .secondary,
                     size: .small,
                     fixedWidth: buttonWidth
@@ -1052,8 +1051,8 @@ struct AppRow: View {
             case .manual:
                 PulseButton(
                     ink: c,
-                    title: m.t("查看详情", "Details"),
-                    kind: .ghost,
+                    title: m.t("详情", "Details"),
+                    kind: .secondary,
                     size: .small,
                     fixedWidth: buttonWidth
                 ) {

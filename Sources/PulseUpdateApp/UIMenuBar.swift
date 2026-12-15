@@ -147,18 +147,18 @@ struct MenuBarPopover: View {
                     onOpenMain()
                 } label: {
                     HStack(spacing: 6) {
-                        Circle().fill(c.warning).frame(width: 6, height: 6)
-                        Text(m.t("\(m.issues.count) 项来源提示需要关注", "\(m.issues.count) source notices"))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(c.warning)
+                        Circle().fill(c.warning).frame(width: 5.5, height: 5.5)
+                        Text(m.t("\(m.issues.count) 项来源待查", "\(m.issues.count) source notices"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(c.secondary)
                         Spacer()
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(c.warning.opacity(0.8))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(c.tertiary)
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(c.warningSoft.opacity(0.65))
+                    .padding(.vertical, 7.5)
+                    .background(c.surfaceSubtle.opacity(0.6))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

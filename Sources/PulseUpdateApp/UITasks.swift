@@ -452,8 +452,8 @@ struct TaskList: View {
                     PulseButton(
                         ink: c,
                         title: running.isEmpty ? m.t("立即安装", "Install now") : m.t("退出并安装", "Quit & install"),
-                        icon: "checkmark.circle",
-                        kind: .primary,
+                        icon: "checkmark.circle.fill",
+                        kind: .ready,
                         size: .small,
                         disabled: m.installing || m.active != nil
                     ) {
