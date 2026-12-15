@@ -34,16 +34,68 @@ enum Exchange {
         return "review"
     }
 }
-private final class DownloadMonitor: NSObject, URLSessionDownloadDelegate {
-    let progress: @Sendable (Double) -> Void
-    let allowHTTPSRedirects: Bool
-    init(_ progress: @escaping @Sendable (Double) -> Void, allowHTTPSRedirects: Bool = false) {
-        self.progress = progress
+private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let destination: URL
+    private let allowHTTPSRedirects: Bool
+    private let progress: @Sendable (Double) -> Void
+    private let status: @Sendable (String) -> Void
+    private var continuation: CheckedContinuation<URLResponse, Error>?
+    private var activeTask: URLSessionDownloadTask?
+    private var cancelled = false
+    private var moved = false
+    private var moveError: Error?
+    private var lastFraction: Double = -1
+    private var lastReport: Date = .distantPast
+
+    init(
+        destination: URL,
+        allowHTTPSRedirects: Bool,
+        progress: @escaping @Sendable (Double) -> Void,
+        status: @escaping @Sendable (String) -> Void
+    ) {
+        self.destination = destination
         self.allowHTTPSRedirects = allowHTTPSRedirects
+        self.progress = progress
+        self.status = status
     }
-    func urlSession(
-        _ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL
-    ) {}
+
+    func download(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<URLResponse, Error>) in
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = cont
+                let task = session.downloadTask(with: URLRequest(url: url))
+                self.activeTask = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            lock.lock()
+            cancelled = true
+            let task = activeTask
+            lock.unlock()
+            task?.cancel()
+            session.invalidateAndCancel()
+        }
+    }
+
+    private func finish(_ result: Result<URLResponse, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        activeTask = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
@@ -54,6 +106,7 @@ private final class DownloadMonitor: NSObject, URLSessionDownloadDelegate {
             completionHandler(nil)
         }
     }
+
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
         totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
@@ -62,7 +115,76 @@ private final class DownloadMonitor: NSObject, URLSessionDownloadDelegate {
             downloadTask.cancel()
             return
         }
-        if totalBytesExpectedToWrite > 0 { progress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) }
+        let now = Date()
+        let fraction: Double =
+            totalBytesExpectedToWrite > 0
+            ? min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) : -1
+        lock.lock()
+        let shouldEmit =
+            now.timeIntervalSince(lastReport) >= 0.12
+            || (fraction >= 0 && (lastFraction < 0 || fraction - lastFraction >= 0.01 || fraction >= 1.0))
+        if shouldEmit {
+            lastReport = now
+            lastFraction = fraction
+        }
+        lock.unlock()
+        guard shouldEmit else { return }
+        let writtenText = ByteCountFormatter.string(fromByteCount: totalBytesWritten, countStyle: .file)
+        if fraction >= 0 {
+            let expectedText = ByteCountFormatter.string(
+                fromByteCount: totalBytesExpectedToWrite, countStyle: .file)
+            progress(fraction * 0.85)
+            status("正在下载官方安装包 · \(writtenText) / \(expectedText)")
+        } else {
+            progress(0)
+            status("正在下载官方安装包 · 已下载 \(writtenText)")
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL
+    ) {
+        do {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.moveItem(at: location, to: destination)
+            lock.lock()
+            moved = true
+            lock.unlock()
+        } catch {
+            lock.lock()
+            moveError = error
+            lock.unlock()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled {
+                lock.lock()
+                let wasCancelled = cancelled
+                lock.unlock()
+                finish(.failure(wasCancelled ? CancellationError() : Problem("Download exceeded size limit")))
+            } else {
+                finish(.failure(error))
+            }
+            return
+        }
+        lock.lock()
+        let err = moveError
+        let ok = moved
+        lock.unlock()
+        if let err {
+            finish(.failure(err))
+            return
+        }
+        guard ok, let response = task.response else {
+            finish(.failure(Problem("Incomplete download")))
+            return
+        }
+        finish(.success(response))
     }
 }
 
@@ -141,7 +263,8 @@ package enum Installer {
     }
     package static func prepare(
         _ f: Finding, _ home: Home, allowSignedDirect: Bool = false,
-        progress: @escaping @Sendable (Double) -> Void = { _ in }
+        progress: @escaping @Sendable (Double) -> Void = { _ in },
+        status: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> Backup {
         let lock = try home.lock("installer")
         defer { lock.unlock() }
@@ -186,39 +309,58 @@ package enum Installer {
                 if !keep { try? fm.removeItem(at: directory) }
             }
         }
-        let session = try HTTP.session(config, download: true)
-        defer { session.invalidateAndCancel() }
-        let (tmp, response) = try await session.download(
-            for: URLRequest(url: u), delegate: DownloadMonitor(progress, allowHTTPSRedirects: direct))
+        status("正在连接官方下载源…")
+        let dlConfig = try HTTP.configuration(config, download: true)
+        let downloader = PackageDownloader(
+            destination: archive, allowHTTPSRedirects: direct, progress: progress, status: status)
+        let response = try await downloader.download(url: u, configuration: dlConfig)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
             let finalURL = http.url, direct ? HTTP.permitted(finalURL) : finalURL == u,
-            let size = try tmp.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Verification.limit,
+            let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Verification.limit,
             response.expectedContentLength < 0 || size == response.expectedContentLength
         else { throw Problem("Incomplete download") }
-        try fm.moveItem(at: tmp, to: archive)
         try Task.checkCancellation()
         let hasDigest = !r.sha256.isEmpty || !r.sha512.isEmpty || !r.ed.isEmpty
         if !direct || hasDigest {
+            progress(0.88)
+            status("正在校验安装包摘要…")
             try Verification.hash(Data(contentsOf: archive, options: .mappedIfSafe), r, f.app.publicKey)
         }
+        progress(0.91)
+        status("正在解压并检查应用包结构…")
         try Verification.unpack(archive, work, target)
         try Task.checkCancellation()
         let allowedOwners: [Owner] = direct ? [.independent, .vendor, .helper] : [.independent]
-        guard let candidate = Scanner.inspect(target),
-            allowedOwners.contains(candidate.owner),
-            direct
-                ? (candidate.version.compared(to: f.app.version) == .orderedDescending)
-                : (candidate.version == r.version && (r.build.isEmpty || candidate.build == r.build)),
-            let info = Scanner.plist(target.appendingPathComponent("Contents/Info.plist")),
-            let min = info["LSMinimumSystemVersion"] as? String,
-            [.orderedAscending, .orderedSame].contains(min.compared(to: Host.os))
-        else { throw Problem("Invalid release, helper or system requirement") }
+        guard let candidate = Scanner.inspect(target) else {
+            throw Problem("安装包内未找到有效的应用包")
+        }
+        guard allowedOwners.contains(candidate.owner) else {
+            throw Problem("该应用渠道不支持直装替换")
+        }
+        if direct {
+            guard candidate.version.compared(to: f.app.version) == .orderedDescending else {
+                throw Problem("官方下载包当前仍为 \(candidate.version)，尚未同步到 \(r.version)")
+            }
+        } else {
+            guard candidate.version == r.version && (r.build.isEmpty || candidate.build == r.build) else {
+                throw Problem("安装包版本（\(candidate.version)）与官方清单（\(r.version)）不一致")
+            }
+        }
+        guard let info = Scanner.plist(target.appendingPathComponent("Contents/Info.plist")),
+            let min = info["LSMinimumSystemVersion"] as? String
+        else { throw Problem("安装包缺少最低系统版本声明") }
+        guard [.orderedAscending, .orderedSame].contains(min.compared(to: Host.os)) else {
+            throw Problem("新版本需要 macOS \(min) 或更高系统")
+        }
+        progress(0.96)
+        status("正在核验 Apple 签名与公证…")
         try Verification.identity(f.app, candidate)
         try Verification.verify(checkTarget(f.app, allowSignedDirect: direct), target)
         try Task.checkCancellation()
         let backup = Backup(
             id: id, app: f.app, replacement: candidate, when: Date(), bytes: try diskUsage(target), state: "staged")
         try save(backup, db)
+        progress(1.0)
         keep = true
         return backup
     }
@@ -284,45 +426,35 @@ package enum Installer {
             try db.event(b.app, restore ? "restore" : "install", targetApp.version + " → " + incoming.version)
         }
     }
-    package static func upgradePackageManager(
-        _ f: Finding, _ home: Home, status: @escaping @Sendable (String) -> Void = { _ in }
-    ) async throws {
-        let lock = try home.lock("installer")
-        defer { lock.unlock() }
-        let exe: String
-        let args: [String]
-        let summary: String
-        switch f.upgradeMethod {
-        case .homebrewCask(let cask):
-            guard let brew = findExecutable("brew") else { throw Problem("Homebrew not found") }
-            exe = brew
-            args = ["upgrade", "--cask", cask]
-            summary = "brew upgrade --cask " + cask
-        case .homebrewFormula(let formula):
-            guard let brew = findExecutable("brew") else { throw Problem("Homebrew not found") }
-            exe = brew
-            args = ["upgrade", formula]
-            summary = "brew upgrade " + formula
-        case .npmGlobal(let pkg):
-            guard let npm = findExecutable("npm") else { throw Problem("npm not found") }
-            exe = npm
-            args = ["install", "-g", pkg + "@latest"]
-            summary = "npm install -g " + pkg + "@latest"
-        case .masCLI(let trackId):
-            guard let mas = findExecutable("mas") else { throw Problem("mas CLI not found") }
-            exe = mas
-            args = ["upgrade", trackId]
-            summary = "mas upgrade " + trackId
-        default:
-            throw Problem("Unsupported local package manager")
+    static func caskVersion(fromJSON data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let casks = obj["casks"] as? [[String: Any]],
+            let raw = casks.first?["version"] as? String
+        else { return nil }
+        return raw.numericVersion ?? raw
+    }
+
+    private static func subprocessEnv(autoUpdate: Bool) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["HOMEBREW_NO_ASK"] = "1"
+        env["HOMEBREW_NO_ENV_HINTS"] = "1"
+        if !autoUpdate {
+            env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+        } else {
+            env.removeValue(forKey: "HOMEBREW_NO_AUTO_UPDATE")
         }
+        return env
+    }
+
+    private static func runSubprocess(
+        exe: String, args: [String], env: [String: String], summary: String,
+        status: @escaping @Sendable (String) -> Void
+    ) async throws {
         status(summary)
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: exe)
         proc.arguments = args
-        var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
         proc.environment = env
         let pipe = Pipe()
         proc.standardInput = FileHandle.nullDevice
@@ -361,9 +493,125 @@ package enum Installer {
         } onCancel: {
             if proc.isRunning { proc.terminate() }
         }
+    }
+
+    private static func queryCaskVersion(brew: String, cask: String) async -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: brew)
+        proc.arguments = ["info", "--json=v2", "--cask", cask]
+        proc.environment = subprocessEnv(autoUpdate: false)
+        let pipe = Pipe()
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        let buffer = LockedData()
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty { buffer.append(chunk) }
+        }
+        let data: Data? = await withCheckedContinuation { cont in
+            proc.terminationHandler = { process in
+                pipe.fileHandleForReading.readabilityHandler = nil
+                let tail = pipe.fileHandleForReading.readDataToEndOfFile()
+                if !tail.isEmpty { buffer.append(tail) }
+                cont.resume(returning: process.terminationStatus == 0 ? buffer.snapshot() : nil)
+            }
+            do {
+                try proc.run()
+            } catch {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                cont.resume(returning: nil)
+            }
+        }
+        return data.flatMap { caskVersion(fromJSON: $0) }
+    }
+
+    package static func upgradePackageManager(
+        _ f: Finding, _ home: Home, status: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws {
+        let lock = try home.lock("installer")
+        defer { lock.unlock() }
+        var installedVersion = f.release?.version ?? ""
+        switch f.upgradeMethod {
+        case .homebrewCask(let cask):
+            guard let brew = findExecutable("brew") else { throw Problem("Homebrew not found") }
+            let appURL = URL(fileURLWithPath: f.app.path)
+            try await runSubprocess(
+                exe: brew, args: ["upgrade", "--cask", "--greedy", cask], env: subprocessEnv(autoUpdate: false),
+                summary: "brew upgrade --cask --greedy " + cask, status: status)
+            var after = Scanner.inspect(appURL, brew: Scanner.brewApps())
+            func changed(_ app: App?) -> Bool {
+                guard let app else { return false }
+                return app.version != f.app.version || app.build != f.app.build
+            }
+            if !changed(after) {
+                var formulaVer = await queryCaskVersion(brew: brew, cask: cask)
+                if formulaVer == nil || formulaVer?.compared(to: f.app.version) != .orderedDescending {
+                    try await runSubprocess(
+                        exe: brew, args: ["upgrade", "--cask", "--greedy", cask],
+                        env: subprocessEnv(autoUpdate: true),
+                        summary: "正在同步 Homebrew 配方并更新 " + cask, status: status)
+                    after = Scanner.inspect(appURL, brew: Scanner.brewApps())
+                    if !changed(after) {
+                        formulaVer = await queryCaskVersion(brew: brew, cask: cask)
+                    }
+                }
+                if !changed(after), let fv = formulaVer, fv.compared(to: f.app.version) == .orderedDescending {
+                    try await runSubprocess(
+                        exe: brew, args: ["reinstall", "--cask", cask], env: subprocessEnv(autoUpdate: false),
+                        summary: "brew reinstall --cask " + cask + " (\(fv))", status: status)
+                    after = Scanner.inspect(appURL, brew: Scanner.brewApps())
+                }
+                if !changed(after) {
+                    if let fv = formulaVer, fv.compared(to: f.app.version) != .orderedDescending {
+                        throw Problem("Homebrew 配方当前为 \(fv)，暂未同步到 \(f.release?.version ?? "新版")")
+                    }
+                    throw Problem("更新后本机版本仍为 \(after?.version ?? f.app.version)，未检测到新版本安装")
+                }
+            }
+            if let v = after?.version, !v.isEmpty { installedVersion = v }
+        case .homebrewFormula(let formula):
+            guard let brew = findExecutable("brew") else { throw Problem("Homebrew not found") }
+            try await runSubprocess(
+                exe: brew, args: ["upgrade", formula], env: subprocessEnv(autoUpdate: false),
+                summary: "brew upgrade " + formula, status: status)
+            func newestFormula() -> String? {
+                Scanner.tools()
+                    .filter { $0.bundle == f.app.bundle }
+                    .map(\.version)
+                    .max { $0.compared(to: $1) == .orderedAscending }
+            }
+            var newest = newestFormula()
+            if newest?.compared(to: f.app.version) != .orderedDescending {
+                try await runSubprocess(
+                    exe: brew, args: ["upgrade", formula], env: subprocessEnv(autoUpdate: true),
+                    summary: "正在同步 Homebrew 配方并更新 " + formula, status: status)
+                newest = newestFormula()
+            }
+            guard let newest, newest.compared(to: f.app.version) == .orderedDescending else {
+                throw Problem("Homebrew 配方暂未收录更新版本（本机仍为 \(f.app.version)）")
+            }
+            installedVersion = newest
+        case .npmGlobal(let pkg):
+            guard let npm = findExecutable("npm") else { throw Problem("npm not found") }
+            try await runSubprocess(
+                exe: npm, args: ["install", "-g", pkg + "@latest"], env: subprocessEnv(autoUpdate: false),
+                summary: "npm install -g " + pkg + "@latest", status: status)
+            let after = Scanner.tools().first { $0.bundle == f.app.bundle }?.version
+            guard let after, after != f.app.version else {
+                throw Problem("npm 全局包版本未变化（仍为 \(f.app.version)）")
+            }
+            installedVersion = after
+        case .masCLI(let trackId):
+            guard let mas = findExecutable("mas") else { throw Problem("mas CLI not found") }
+            try await runSubprocess(
+                exe: mas, args: ["upgrade", trackId], env: subprocessEnv(autoUpdate: false),
+                summary: "mas upgrade " + trackId, status: status)
+        default:
+            throw Problem("Unsupported local package manager")
+        }
         let db = try Store(home)
-        let targetVersion = f.release?.version ?? ""
-        try db.event(f.app, "install", f.app.version + (targetVersion.isEmpty ? "" : " → " + targetVersion))
+        try db.event(f.app, "install", f.app.version + (installedVersion.isEmpty ? "" : " → " + installedVersion))
     }
     package static func clean(_ home: Home, ids: Set<String>) async throws {
         let lock = try home.lock("installer")
@@ -404,5 +652,20 @@ private final class OutputCollector: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return recent
+    }
+}
+
+private final class LockedData: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    func append(_ chunk: Data) {
+        lock.lock()
+        if data.count < 2_000_000 { data.append(chunk) }
+        lock.unlock()
+    }
+    func snapshot() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return data
     }
 }

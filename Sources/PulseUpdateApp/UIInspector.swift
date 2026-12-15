@@ -385,11 +385,17 @@ struct Inspector: View {
             if isActive {
                 VStack(alignment: .leading, spacing: 4) {
                     if f.upgradeMethod.isPackageDownload {
-                        ProgressView(value: m.stageProgress).progressViewStyle(.linear).tint(c.accent)
+                        if m.stageProgress > 0 {
+                            ProgressView(value: min(1.0, m.stageProgress)).progressViewStyle(.linear).tint(c.accent)
+                        } else {
+                            ProgressView().progressViewStyle(.linear).tint(c.accent)
+                        }
                         HStack {
                             Text(m.activeStatus).lineLimit(1)
                             Spacer()
-                            Text("\(Int(m.stageProgress * 100))%").monospacedDigit()
+                            if m.stageProgress > 0 {
+                                Text("\(Int(min(100, (m.stageProgress * 100).rounded())))%").monospacedDigit()
+                            }
                         }
                         .font(.system(size: 11.5))
                         .foregroundStyle(c.secondary)

@@ -172,7 +172,26 @@ enum Parser {
             }
             return r
         case "chrome":
-            var r = try release((json["versions"] as? [Map])?.first?["version"] as? String)
+            var r: Release
+            if let releases = json["releases"] as? [Map], !releases.isEmpty {
+                let active = releases.filter {
+                    let fraction = ($0["fraction"] as? NSNumber)?.doubleValue ?? 0
+                    let pinnable = ($0["pinnable"] as? Bool) == true
+                    return fraction >= 0.5 || pinnable
+                }
+                let pool = active.isEmpty ? releases : active
+                let picked =
+                    pool.compactMap { entry -> (Release, Map)? in
+                        guard let rel = try? release(entry["version"] as? String) else { return nil }
+                        return (rel, entry)
+                    }
+                    .max { $0.0.version.compared(to: $1.0.version) == .orderedAscending }
+                guard let picked else { throw invalid }
+                r = picked.0
+                r.date = (picked.1["serving"] as? Map)?["startTime"] as? String ?? ""
+            } else {
+                r = try release((json["versions"] as? [Map])?.first?["version"] as? String)
+            }
             r.url = "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg"
             return r
         case "npm": return try release(json["version"] as? String)

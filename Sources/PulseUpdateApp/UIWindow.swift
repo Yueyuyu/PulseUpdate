@@ -794,6 +794,11 @@ struct AppRow: View {
                             Text(m.upgradeMethodLabel(f))
                                 .foregroundStyle(f.upgradeMethod.isLocalInstall ? c.verified : c.tertiary)
                                 .fontWeight(f.upgradeMethod.isLocalInstall ? .medium : .regular)
+                            if let dateStr = f.release?.date, !dateStr.isEmpty {
+                                Text("·").foregroundStyle(c.tertiary)
+                                Text(DateFormatHelper.compactPublished(dateStr, zh: m.zh))
+                                    .foregroundStyle(c.tertiary)
+                            }
                         }
                     }
                     .font(.system(size: 12.5))
@@ -824,23 +829,15 @@ struct AppRow: View {
 
                 Spacer(minLength: 8)
 
-                // Trailing column: inline 1-click local upgrade action or status
+                // Trailing column: uniform fixed-width action column or status
                 if m.page == .overview || (m.page == .stars && hasUpdate) {
-                    HStack(spacing: 8) {
-                        if let dateStr = f.release?.date, !dateStr.isEmpty,
-                            !compact && m.page == .overview && !isActive
-                        {
-                            Text(DateFormatHelper.compactPublished(dateStr, zh: m.zh))
-                                .font(.system(size: 11.5))
-                                .monospacedDigit()
-                                .foregroundStyle(c.tertiary)
-                        }
-
+                    HStack(spacing: 10) {
                         inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
 
                         Image(systemName: "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                            .frame(width: 10)
                     }
                 } else {
                     HStack(spacing: 8) {
@@ -892,15 +889,23 @@ struct AppRow: View {
             if isActive {
                 VStack(alignment: .leading, spacing: 4) {
                     if f.upgradeMethod.isPackageDownload {
-                        ProgressView(value: m.stageProgress)
-                            .progressViewStyle(.linear)
-                            .tint(c.accent)
+                        if m.stageProgress > 0 {
+                            ProgressView(value: min(1.0, m.stageProgress))
+                                .progressViewStyle(.linear)
+                                .tint(c.accent)
+                        } else {
+                            ProgressView()
+                                .progressViewStyle(.linear)
+                                .tint(c.accent)
+                        }
                         HStack {
                             Text(m.activeStatus)
                                 .lineLimit(1)
                             Spacer()
-                            Text("\(Int(m.stageProgress * 100))%")
-                                .monospacedDigit()
+                            if m.stageProgress > 0 {
+                                Text("\(Int(min(100, (m.stageProgress * 100).rounded())))%")
+                                    .monospacedDigit()
+                            }
                         }
                         .font(.system(size: 11.5))
                         .foregroundStyle(c.secondary)
@@ -958,6 +963,7 @@ struct AppRow: View {
     @ViewBuilder
     private func inlineUpgradeAction(staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
         let c = m.ink
+        let buttonWidth: CGFloat = compact ? 90 : 98
         if isActive {
             HStack(spacing: 5) {
                 if f.upgradeMethod.isPackageDownload {
@@ -985,6 +991,7 @@ struct AppRow: View {
                 icon: "checkmark.circle.fill",
                 kind: .primary,
                 size: .small,
+                fixedWidth: buttonWidth,
                 disabled: m.installing || m.active != nil
             ) {
                 m.requestInstall(staged)
@@ -1002,6 +1009,7 @@ struct AppRow: View {
                     icon: m.paused.contains(f.id) ? "play.fill" : "arrow.down.circle",
                     kind: .subtle,
                     size: .small,
+                    fixedWidth: buttonWidth,
                     disabled: m.installing
                 ) {
                     m.startUpgrade(f)
@@ -1012,14 +1020,21 @@ struct AppRow: View {
                     title: m.t("商店更新", "App Store"),
                     icon: "bag",
                     kind: .secondary,
-                    size: .small
+                    size: .small,
+                    fixedWidth: buttonWidth
                 ) {
                     m.openAppStoreUpdates()
                 }
             case .manual:
-                Text(m.channel(f.app))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(c.secondary)
+                PulseButton(
+                    ink: c,
+                    title: m.t("查看详情", "Details"),
+                    kind: .ghost,
+                    size: .small,
+                    fixedWidth: buttonWidth
+                ) {
+                    m.inspect(f.id)
+                }
             }
         }
     }

@@ -87,13 +87,23 @@ extension Desk {
             do {
                 try Task.checkCancellation()
                 if f.upgradeMethod.isPackageDownload {
-                    let b = try await Installer.prepare(f, home, allowSignedDirect: true) { [self] progress in
-                        Task { @MainActor in
-                            if self.active == f.id, progress - self.stageProgress > 0.005 {
-                                self.stageProgress = progress
+                    let b = try await Installer.prepare(
+                        f, home, allowSignedDirect: true,
+                        progress: { [self] progress in
+                            Task { @MainActor in
+                                if self.active == f.id,
+                                    progress <= 0 || progress >= 1 || abs(progress - self.stageProgress) >= 0.004
+                                {
+                                    self.stageProgress = progress
+                                }
+                            }
+                        },
+                        status: { [self] line in
+                            Task { @MainActor in
+                                if self.active == f.id { self.activeStatus = line }
                             }
                         }
-                    }
+                    )
                     vault.removeAll { $0.id == b.id }
                     vault.insert(b, at: 0)
                     outcomes[f.id] = t("已通过官方签名核验，等待确认安装", "Verified via Apple signature. Ready to install.")
@@ -367,8 +377,8 @@ struct TaskList: View {
                     m.cancel(f.id, pause: false)
                 }
             }
-            if f.upgradeMethod.isPackageDownload {
-                ProgressView(value: m.stageProgress)
+            if f.upgradeMethod.isPackageDownload && m.stageProgress > 0 {
+                ProgressView(value: min(1.0, m.stageProgress))
                     .progressViewStyle(.linear)
                     .tint(c.accent)
             } else {

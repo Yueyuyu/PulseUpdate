@@ -1,6 +1,34 @@
 import Foundation
 
 package enum Radar {
+    static let parserRevision = 4
+
+    static func hydrateFromHTTPCache(
+        _ finding: Finding, _ settings: Settings, _ db: Store, _ extra: Recipe?
+    ) -> Finding {
+        guard finding.release != nil else { return finding }
+        let p = settings.policy(finding.id)
+        let (_, probes) = Catalog.probes(finding.app, settings, extra: extra)
+        let scope = appVersion + "|" + settings.region + "|" + String(p.prerelease)
+        for probe in probes {
+            guard let cache = try? db.get(Client.key(probe, scope), Cache.self),
+                let body = cache.body,
+                let parsed = try? Parser.read(body, probe: probe, app: finding.app, policy: p)
+            else { continue }
+            var updated = finding
+            if updated.release?.version == parsed.version || updated.release?.key == parsed.key {
+                var merged = updated.release ?? parsed
+                if merged.url.isEmpty && !parsed.url.isEmpty { merged.url = parsed.url }
+                if merged.date.isEmpty && !parsed.date.isEmpty { merged.date = parsed.date }
+                if merged.size == 0 && parsed.size > 0 { merged.size = parsed.size }
+                if merged.trackId.isEmpty && !parsed.trackId.isEmpty { merged.trackId = parsed.trackId }
+                updated.release = merged
+                return updated
+            }
+        }
+        return finding
+    }
+
     static func classify(_ app: App, _ r: Release, policy: Policy, source: String) -> Status {
         if !r.compatible
             || (!r.minOS.isEmpty && ![.orderedSame, .orderedAscending].contains(r.minOS.compared(to: Host.os)))
@@ -96,7 +124,10 @@ package enum Radar {
         var output = [Finding]()
         var pending = [App]()
         let old = try db.get("results", [Finding].self) ?? []
+        let storedRevision = (try? db.get("parserRevision", Int.self)) ?? 1
+        let needsMigration = storedRevision < parserRevision
         let previous = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var pendingOnlineMigration = false
         for a in apps {
             let policy = settings.policy(a.id)
             var cached = previous[a.id]
@@ -117,8 +148,28 @@ package enum Radar {
                     cached?.status = classify(a, r, policy: policy, source: origin)
                 }
             }
+            if needsMigration, let prior = cached {
+                var migrated = prior
+                migrated.app = a
+                cached = hydrateFromHTTPCache(migrated, settings, db, ext[a.bundle])
+            }
             let elapsed = Date().timeIntervalSince(cached?.checked ?? .distantPast)
-            if online && (!due || elapsed >= settings.interval(policy)) {
+            let missingDirectURL =
+                needsMigration && cached?.release?.url.isEmpty == true
+                && [.available, .published].contains(cached?.status)
+                && [.independent, .vendor, .helper].contains(a.owner)
+            var feedChanged = false
+            if needsMigration && cached != nil {
+                let (_, probes) = Catalog.probes(a, settings, extra: ext[a.bundle])
+                let scope = appVersion + "|" + settings.region + "|" + String(policy.prerelease)
+                feedChanged =
+                    !probes.isEmpty
+                    && probes.allSatisfy { (try? db.get(Client.key($0, scope), Cache.self)) == nil }
+            }
+            if !online && (missingDirectURL || feedChanged) {
+                pendingOnlineMigration = true
+            }
+            if online && (!due || elapsed >= settings.interval(policy) || missingDirectURL || feedChanged) {
                 pending.append(a)
             } else {
                 var finding = cached ?? Finding(app: a, page: Catalog.probes(a, settings, extra: ext[a.bundle]).0)
@@ -151,7 +202,8 @@ package enum Radar {
                 } else {
                     f.firstSeen = Date()
                     if [.available, .published].contains(f.status) { try db.event(f.app, "found", r.key) }
-                    if let old = last?.release, old.version.compared(to: r.version) == .orderedDescending,
+                    if !needsMigration,
+                        let old = last?.release, old.version.compared(to: r.version) == .orderedDescending,
                         last?.sources.first?.host == f.sources.first?.host && !old.version.contains("-")
                     {
                         f.status = .withdrawn
@@ -171,6 +223,9 @@ package enum Radar {
             let ids = Set(output.map(\.id))
             let retained = only == nil ? [] : old.filter { !ids.contains($0.id) }
             try db.put("results", output + retained)
+            if needsMigration && only == nil && (online || !pendingOnlineMigration) {
+                try db.put("parserRevision", parserRevision)
+            }
         }
         return output
     }

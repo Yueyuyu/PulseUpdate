@@ -57,7 +57,7 @@ package enum Catalog {
         + "/stable/latest"
     static let chrome =
         "https://versionhistory.googleapis.com/v1/chrome/platforms/" + (silicon ? "mac_arm64" : "mac")
-        + "/channels/stable/versions?pageSize=10"
+        + "/channels/stable/versions/all/releases?filter=endtime=none&order_by=version%20desc&pageSize=20"
     package static let builtins: [String: Recipe] = [
         "tool:agy": Recipe(
             "Antigravity CLI", "https://antigravity.google/download/", "agy", "https://antigravity.google/download/"

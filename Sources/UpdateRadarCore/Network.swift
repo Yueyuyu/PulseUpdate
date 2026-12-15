@@ -19,7 +19,7 @@ package enum HTTP {
         else { return false }
         return true
     }
-    static func session(_ s: Settings, download: Bool = false) throws -> URLSession {
+    static func configuration(_ s: Settings, download: Bool = false) throws -> URLSessionConfiguration {
         let c = URLSessionConfiguration.ephemeral
         c.httpShouldSetCookies = false
         c.httpCookieStorage = nil
@@ -39,7 +39,11 @@ package enum HTTP {
             guard s.proxyHost.capture(#"^([a-zA-Z0-9.-]+)$"#) != nil else { throw Problem("Invalid proxy") }
             c.connectionProxyDictionary = ["HTTPSEnable": 1, "HTTPSProxy": s.proxyHost, "HTTPSPort": s.proxyPort]
         }
-        return URLSession(configuration: c, delegate: NoRedirect(), delegateQueue: nil)
+        return c
+    }
+    static func session(_ s: Settings, download: Bool = false) throws -> URLSession {
+        URLSession(
+            configuration: try configuration(s, download: download), delegate: NoRedirect(), delegateQueue: nil)
     }
     static func request(_ req: URLRequest, _ settings: Settings, limit: Int = 4_000_000, loopback: Bool = false)
         async throws -> (Data, HTTPURLResponse)

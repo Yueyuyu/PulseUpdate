@@ -135,4 +135,50 @@ private func fixture(_ u: URL, _ version: String) throws {
         version: "10.4.14", owner: .store)
     let storeFinding = Finding(app: storeApp, status: .available, release: Release(version: "10.4.15"))
     #expect(storeFinding.upgradeMethod == .appStore)
+
+    // Verify stale cached results without URL hydrate automatically from cached HTTP payloads
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let db = try Store(h)
+    let settings = Settings()
+    let jbApp = App(
+        name: "IntelliJ IDEA", bundle: "com.jetbrains.intellij", path: "/Applications/IntelliJ IDEA.app",
+        version: "2026.3.0.1", team: "2ZEFAR8TH3", owner: .vendor)
+    let probe = try #require(Catalog.probes(jbApp, settings).1.first)
+    let scope = appVersion + "|" + settings.region + "|false"
+    try db.put(
+        Client.key(probe, scope), Cache(body: jb, etag: nil, modified: nil, ok: Date(), next: nil, failures: 0))
+    let staleFinding = Finding(
+        app: jbApp, status: .available, release: Release(version: "2026.3.1"), checked: Date())
+    #expect(staleFinding.upgradeMethod == .manual)
+    let hydrated = Radar.hydrateFromHTTPCache(staleFinding, settings, db, nil)
+    #expect(hydrated.release?.url.hasSuffix(".dmg") == true)
+    #expect(hydrated.upgradeMethod == .signedDirect)
+
+    // Chrome parser ignores tiny early rollouts (< 50%) and selects GA stable release
+    let chromeReleases = Data(
+        """
+        {"releases":[
+          {"version":"160.0.8195.19","fraction":0.005,"pinnable":false,"serving":{"startTime":"2026-12-09T19:56:35Z"}},
+          {"version":"159.0.8154.59","fraction":0.99,"pinnable":false,"serving":{"startTime":"2026-12-14T21:04:38Z"}}
+        ]}
+        """.utf8)
+    let chromeApp = App(
+        name: "Google Chrome", bundle: "com.google.Chrome", path: "/Applications/Google Chrome.app",
+        version: "159.0.8154.59", team: "EQHXZ8M8AV", owner: .helper)
+    let chromeRel = try Parser.read(
+        chromeReleases, probe: Probe("chrome", Catalog.chrome), app: chromeApp, policy: Policy())
+    #expect(chromeRel.version == "159.0.8154.59")
+    #expect(chromeRel.date == "2026-12-14T21:04:38Z")
+    #expect(chromeRel.url.hasSuffix("/googlechrome.dmg"))
+
+    // Legacy Chrome versions payload remains supported
+    let chromeLegacy = Data(#"{"versions":[{"version":"159.0.8154.59"}]}"#.utf8)
+    let chromeLegacyRel = try Parser.read(
+        chromeLegacy, probe: Probe("chrome", Catalog.chrome), app: chromeApp, policy: Policy())
+    #expect(chromeLegacyRel.version == "159.0.8154.59")
+
+    // Homebrew cask JSON version parser extracts version cleanly
+    let caskJSON = Data(#"{"casks":[{"token":"dbx","version":"0.6.81","installed":"0.6.77"}]}"#.utf8)
+    #expect(Installer.caskVersion(fromJSON: caskJSON) == "0.6.81")
 }

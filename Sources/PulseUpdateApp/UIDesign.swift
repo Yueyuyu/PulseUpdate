@@ -342,6 +342,7 @@ struct PulseButton: View {
     var kind: PulseButtonKind = .secondary
     var size: PulseButtonSize = .regular
     var fullWidth: Bool = false
+    var fixedWidth: CGFloat? = nil
     var disabled: Bool = false
     var action: () -> Void
 
@@ -398,9 +399,9 @@ struct PulseButton: View {
                 }
             }
             .foregroundStyle(foreground)
-            .padding(.horizontal, size.horizontalPadding)
+            .padding(.horizontal, fixedWidth == nil ? size.horizontalPadding : 8)
             .frame(maxWidth: fullWidth ? .infinity : nil)
-            .frame(height: size.height)
+            .frame(width: fixedWidth, height: size.height)
             .background(background, in: RoundedRectangle(cornerRadius: size.radius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: size.radius, style: .continuous)
