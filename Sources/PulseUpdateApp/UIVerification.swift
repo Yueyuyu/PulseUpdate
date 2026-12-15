@@ -35,6 +35,7 @@ extension WindowController {
             await m.save?.value
             let settings = try m.home.settings()
             guard m.stars.allSatisfy({ settings.policy($0.id).star }) else { throw Problem("Settings persistence") }
+
             func shot(_ name: String, _ width: Int = 840, _ height: Int = 620) async throws {
                 update()
                 window.setFrame(NSRect(x: 0, y: 0, width: width, height: height), display: true)
@@ -54,22 +55,70 @@ extension WindowController {
                 try png.write(to: dir.appendingPathComponent(name + ".png"))
                 print("PASS", name, width, height, png.count)
             }
+
+            func shotPopover(_ name: String) async throws {
+                let popWin = VerificationWindow(
+                    contentRect: NSRect(x: 0, y: 0, width: 332, height: 420),
+                    styleMask: [.borderless],
+                    backing: .buffered,
+                    defer: false
+                )
+                let root = MenuBarPopover(
+                    onOpenMain: {}, onSelectApp: { _ in }, onOpenSettings: {}, onQuit: {}
+                ).environmentObject(m)
+                let host = NSHostingView(rootView: root)
+                popWin.contentView = host
+                popWin.appearance = NSAppearance(named: m.night ? .darkAqua : .aqua)
+                let fitting = host.fittingSize
+                let height = max(220, min(520, Int(ceil(fitting.height))))
+                popWin.setFrame(NSRect(x: 0, y: 0, width: 332, height: height), display: true)
+                popWin.order(.below, relativeTo: 0)
+                try await Task.sleep(for: .milliseconds(200))
+                guard let v = popWin.contentView,
+                    let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)
+                else { throw Problem("\(name): cannot capture popover") }
+                v.cacheDisplay(in: v.bounds, to: rep)
+                guard let png = rep.representation(using: .png, properties: [:]), png.count > 4000 else {
+                    throw Problem("\(name): empty popover render")
+                }
+                try png.write(to: dir.appendingPathComponent(name + ".png"))
+                popWin.orderOut(nil)
+                print("PASS", name, 332, height, png.count)
+            }
+
+            // Light Chinese: Library (narrow), Overview (wide 3-pane split + clean list), Popover
             m.go(.all)
             try await shot("Library")
+
             m.go(.overview)
-            try await shot("Overview", 1056, 734)
+            try await shot("Overview", 1080, 740)
+
+            let sample = m.updates.first(where: { $0.app.bundle == "notion.id" }) ?? m.updates.first ?? m.apps.first
+            if let f = sample {
+                m.inspect(f.id)
+                try await shot("OverviewSplit", 1080, 740)
+            }
+            try await shotPopover("PopoverLight")
+
+            // Dark Chinese: Watchlist, Narrow Details, Popover Dark
             m.config.appearance = "dark"
             m.go(.stars)
             try await shot("Stars")
+
             if let f = m.apps.first(where: { $0.app.bundle == "notion.id" }) ?? m.apps.first {
-                m.selected = f.id
+                m.inspect(f.id)
                 try await shot("Details")
             }
+            try await shotPopover("PopoverDark")
+
+            // Dark English: Sources & Settings
             m.config.language = "en"
             m.go(.sources)
             try await shot("Sources")
             m.go(.settings)
             try await shot("Settings")
+
+            // Light Chinese: Tasks, History, Onboarding Intro
             m.config.appearance = "light"
             m.config.language = "zh"
             m.go(.tasks)
@@ -79,6 +128,15 @@ extension WindowController {
             m.step = 1
             try await shot("Intro")
             m.step = 0
+
+            // Render AppIcon preview for visual inspection
+            try Gallery.png(
+                RadarMark().padding(23),
+                size: CGSize(width: 256, height: 256),
+                scale: 2,
+                at: dir.appendingPathComponent("AppIconPreview.png")
+            )
+
             window.performClose(nil)
             guard !window.isVisible else { throw Problem("Close failed") }
             let menu = NSMenu()

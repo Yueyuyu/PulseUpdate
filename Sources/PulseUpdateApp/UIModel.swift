@@ -30,6 +30,7 @@ enum Page: String, CaseIterable {
     @Published var filter = 0
     @Published var step = 0
     @Published var tab = 0
+    @Published var inspectorTab = 0
     @Published var busy = false
     @Published var toast = ""
     @Published var alert = ""
@@ -79,6 +80,15 @@ enum Page: String, CaseIterable {
             $0.outdated || [.failed, .conflict, .withdrawn, .unknown].contains($0.status)
                 || $0.sources.contains { !$0.detail.isEmpty }
         }
+    }
+    var verifiableCount: Int { updates.filter(\.canStage).count }
+    var actionableTasksCount: Int {
+        let staged = vault.filter { $0.state == "staged" }
+        let pending = updates.filter { f in
+            f.canStage
+                && !staged.contains { $0.app.path == f.id && $0.replacement.version == f.release?.version }
+        }
+        return staged.count + pending.count
     }
     var current: Finding? { apps.first { $0.id == selected } }
     var shown: [Finding] {
@@ -160,6 +170,14 @@ enum Page: String, CaseIterable {
         summary = ""
         filter = 0
         tab = 0
+        inspectorTab = 0
+    }
+    func inspect(_ id: String?) {
+        guard selected != id else { return }
+        selected = id
+        note = ""
+        summary = ""
+        inspectorTab = 0
     }
     func message(_ text: String) {
         toast = text

@@ -5,163 +5,492 @@ import UpdateRadarCore
 
 struct Preferences: View {
     @EnvironmentObject var m: Desk
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Picker("", selection: $m.tab) {
-                Text(m.t("通用", "General")).tag(0)
-                Text(m.t("检查与通知", "Checks")).tag(1)
-                Text(m.t("网络与来源", "Network")).tag(2)
-                Text(m.t("数据与隐私", "Data")).tag(3)
-            }.pickerStyle(.segmented).labelsHidden()
+        let c = m.ink
+        VStack(alignment: .leading, spacing: 18) {
+            PulseSegmentedControl(
+                ink: c,
+                options: [
+                    PulseSegmentOption(value: 0, label: m.t("通用", "General"), icon: "slider.horizontal.3"),
+                    PulseSegmentOption(value: 1, label: m.t("检查与通知", "Checks"), icon: "bell"),
+                    PulseSegmentOption(value: 2, label: m.t("网络与来源", "Network"), icon: "network"),
+                    PulseSegmentOption(value: 3, label: m.t("数据与隐私", "Data"), icon: "lock.shield"),
+                ],
+                selection: $m.tab,
+                expand: true
+            )
+
             switch m.tab {
-            case 0: general
-            case 1: checks
+            case 0:
+                general
+            case 1:
+                checks
             case 2:
                 network
                 Connections()
-            default: data
+            default:
+                data
             }
-        }.padding(.top, 12)
+        }
     }
-    var general: some View {
-        Group {
-            Surface {
-                Picker(m.t("外观", "Appearance"), selection: m.set(\.appearance)) {
-                    Text(m.t("跟随系统", "System")).tag("system")
-                    Text(m.t("亮色", "Light")).tag("light")
-                    Text(m.t("暗色", "Dark")).tag("dark")
-                }.pickerStyle(.segmented)
-                Picker(m.t("语言", "Language"), selection: m.set(\.language)) {
-                    Text(m.t("跟随系统", "System")).tag("system")
-                    Text("简体中文").tag("zh")
-                    Text("English").tag("en")
+
+    // MARK: - General
+
+    private var general: some View {
+        let c = m.ink
+        return VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup(ink: c, title: m.t("外观与语言", "Appearance & language")) {
+                SettingRow(ink: c, title: m.t("主题外观", "Appearance")) {
+                    PulseSegmentedControl(
+                        ink: c,
+                        options: [
+                            PulseSegmentOption(
+                                value: "system", label: m.t("跟随系统", "System"), icon: "circle.lefthalf.filled"),
+                            PulseSegmentOption(value: "light", label: m.t("浅色", "Light"), icon: "sun.max"),
+                            PulseSegmentOption(value: "dark", label: m.t("深色", "Dark"), icon: "moon.stars"),
+                        ],
+                        selection: m.set(\.appearance),
+                        compact: true
+                    )
                 }
-                Toggle(
-                    m.t("登录时静默启动", "Launch silently at login"),
-                    isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { m.login($0) }))
-                Toggle(
-                    m.t("全局快捷键  ⌃⌥U  显示或隐藏窗口", "Global shortcut  ⌃⌥U  Show or hide window"), isOn: m.set(\.shortcut)
-                )
-                Toggle(m.t("深入扫描应用目录（最多四层）", "Scan application folders up to four levels"), isOn: m.set(\.deep))
-                Button(m.t("重新扫描本机", "Rescan this Mac")) { m.refresh(online: false) }.disabled(m.busy)
+
+                SettingRow(ink: c, title: m.t("界面语言", "Language"), divider: false) {
+                    PulseMenuPicker(
+                        ink: c,
+                        options: [
+                            PulseMenuOption(value: "system", label: m.t("跟随系统", "System")),
+                            PulseMenuOption(value: "zh", label: "简体中文"),
+                            PulseMenuOption(value: "en", label: "English"),
+                        ],
+                        selection: m.set(\.language),
+                        width: 148
+                    )
+                }
             }
-            Surface {
-                HStack {
-                    RadarMark().frame(width: 34, height: 34)
-                    Text("PulseUpdate  " + appVersion).fontWeight(.semibold)
-                    Spacer()
-                    Button(m.t("首次引导", "Show setup")) { m.step = 1 }
+
+            SettingsGroup(ink: c, title: m.t("启动与扫描", "Startup & discovery")) {
+                SettingRow(
+                    ink: c,
+                    title: m.t("登录时静默启动", "Launch silently at login"),
+                    subtitle: m.t("仅常驻菜单栏，不弹出主窗口", "Starts quietly in the menu bar")
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { m.login($0) })
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 }
-                Text(m.t("关闭窗口后保留菜单栏入口。用 ⌘Q 完全退出。", "Close to keep the menu bar active. Quit with ⌘Q."))
-                    .foregroundStyle(m.ink.secondary)
+
+                SettingRow(
+                    ink: c,
+                    title: m.t("全局快捷键显示或隐藏窗口", "Global shortcut to toggle window"),
+                    subtitle: "⌃⌥U"
+                ) {
+                    Toggle("", isOn: m.set(\.shortcut))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                SettingRow(
+                    ink: c,
+                    title: m.t("深入扫描应用目录", "Deep scan application folders"),
+                    subtitle: m.t("递归检索最多四层子目录中的应用包", "Scans nested folders up to four levels deep")
+                ) {
+                    Toggle("", isOn: m.set(\.deep))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                SettingRow(
+                    ink: c,
+                    title: m.t("重新扫描本机应用", "Rescan this Mac"),
+                    subtitle: m.t("只读更新本机应用清单与签名信息，不联网", "Refresh local metadata without network access"),
+                    divider: false
+                ) {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("重新扫描", "Rescan"),
+                        icon: "arrow.triangle.2.circlepath",
+                        kind: .secondary,
+                        size: .small,
+                        disabled: m.busy
+                    ) {
+                        m.refresh(online: false)
+                    }
+                }
+            }
+
+            SurfaceCard(ink: c, padding: 15) {
+                HStack(spacing: 12) {
+                    RadarMark()
+                        .frame(width: 38, height: 38)
+                        .shadow(color: c.accent.opacity(c.dark ? 0.32 : 0.2), radius: 5, y: 2)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("PulseUpdate")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(c.text)
+                            SemanticPill(
+                                text: "v" + appVersion,
+                                foreground: c.accentText,
+                                background: c.accentSoft
+                            )
+                        }
+                        Text(m.t("关闭窗口后保留菜单栏常驻，按 ⌘Q 完全退出。", "Closing keeps the menu bar active. Quit with ⌘Q."))
+                            .font(.system(size: 12))
+                            .foregroundStyle(c.secondary)
+                    }
+                    Spacer()
+                    PulseButton(
+                        ink: c,
+                        title: m.t("查看引导", "Show setup"),
+                        kind: .secondary,
+                        size: .small
+                    ) {
+                        m.step = 1
+                    }
+                }
+
+                Rectangle().fill(c.line).frame(height: 1)
+
                 SelfCheck()
             }
         }
     }
-    var checks: some View {
-        Surface {
-            Toggle(m.t("允许后台定期访问各应用的官方来源", "Periodically check official sources"), isOn: m.set(\.automatic))
-            Text(m.t("普通应用每天一次，星标应用按下方频率。可在应用详情单独调整。", "Daily by default. Override each app in Details.")).font(
-                .callout
-            ).foregroundStyle(m.ink.secondary)
-            Picker(m.t("星标检查间隔", "Star interval"), selection: m.set(\.starMinutes)) {
-                ForEach([15, 30, 60], id: \.self) { v in Text("\(v) min").tag(v) }
-            }
-            Toggle(
-                m.t("系统通知", "System notifications"),
-                isOn: Binding(get: { m.config.notifications }, set: { m.permissions($0) }))
-            Toggle(m.t("专注模式，仅提醒星标", "Focus on starred apps"), isOn: m.set(\.focus))
-            Toggle(m.t("设置免打扰时段", "Quiet hours"), isOn: m.set(\.quiet))
-            if m.config.quiet {
-                Stepper(
-                    m.t("开始 \(m.config.quietStart) 时", "From \(m.config.quietStart):00"),
-                    value: m.set(\.quietStart), in: 0...23)
-                Stepper(
-                    m.t("结束 \(m.config.quietEnd) 时", "Until \(m.config.quietEnd):00"), value: m.set(\.quietEnd),
-                    in: 0...23)
-            }
-            Toggle(m.t("低电量模式下暂停后台检查", "Suspend background checks in Low Power Mode"), isOn: m.set(\.lowPower))
-            Toggle(
-                m.t("避免使用计费或受限网络下载", "Avoid downloads on expensive or constrained networks"),
-                isOn: m.set(\.expensive))
-        }
-    }
-    var network: some View {
-        Surface {
-            Picker(m.t("App Store 地区", "Store region"), selection: m.set(\.region)) {
-                ForEach(["cn", "us", "hk", "jp", "gb", "sg"], id: \.self) { Text($0.uppercased()).tag($0) }
-            }
-            Picker(m.t("连接方式", "Proxy"), selection: m.set(\.proxy)) {
-                Text(m.t("跟随系统", "System")).tag("system")
-                Text(m.t("直连", "Direct")).tag("direct")
-                Text(m.t("自定义", "Custom")).tag("custom")
-            }
-            if m.config.proxy == "custom" {
-                HStack {
-                    TextField("Host", text: m.set(\.proxyHost))
-                    TextField("Port", value: m.set(\.proxyPort), format: .number.grouping(.never)).frame(width: 100)
+
+    // MARK: - Checks & Notifications
+
+    private var checks: some View {
+        let c = m.ink
+        return VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup(
+                ink: c,
+                title: m.t("后台调度", "Background scheduling"),
+                footer: m.t(
+                    "普通应用默认每天检查一次，星标应用按上方间隔执行；也可以在单个应用详情内覆盖。",
+                    "Regular apps check daily by default. Starred apps use the interval above.")
+            ) {
+                SettingRow(
+                    ink: c,
+                    title: m.t("允许后台定期检查官方来源", "Periodically check official sources"),
+                    subtitle: m.t("仅查询公开版本元数据，绝不自动安装", "Metadata checks only; nothing installs automatically")
+                ) {
+                    Toggle("", isOn: m.set(\.automatic))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                SettingRow(ink: c, title: m.t("星标应用检查间隔", "Starred check interval"), divider: false) {
+                    PulseSegmentedControl(
+                        ink: c,
+                        options: [15, 30, 60].map { PulseSegmentOption(value: $0, label: "\($0) min") },
+                        selection: m.set(\.starMinutes),
+                        compact: true
+                    )
                 }
             }
-            Divider()
-            Toggle(m.t("启用签名扩展规则", "Signed rule updates"), isOn: m.set(\.sync))
-            if m.config.sync {
-                TextField("HTTPS URL", text: m.set(\.rulesURL))
-                TextField("Ed25519 public key · Base64", text: m.set(\.ruleKey))
-                Button(m.t("验证并同步", "Verify and sync")) {
-                    Task {
-                        do {
-                            try await Rules.sync(m.home, m.config)
-                            m.message(m.t("已同步", "Synced"))
-                        } catch { m.fail(error) }
+
+            SettingsGroup(ink: c, title: m.t("通知与免打扰", "Notifications & focus")) {
+                SettingRow(ink: c, title: m.t("系统通知", "System notifications")) {
+                    Toggle(
+                        "",
+                        isOn: Binding(get: { m.config.notifications }, set: { m.permissions($0) })
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                SettingRow(
+                    ink: c,
+                    title: m.t("专注模式", "Focus on starred apps"),
+                    subtitle: m.t("仅推送星标订阅的新版本提醒", "Only alert for starred apps")
+                ) {
+                    Toggle("", isOn: m.set(\.focus))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                SettingRow(
+                    ink: c,
+                    title: m.t("免打扰时段", "Quiet hours"),
+                    divider: m.config.quiet
+                ) {
+                    Toggle("", isOn: m.set(\.quiet))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                if m.config.quiet {
+                    SettingRow(ink: c, title: m.t("开始时间", "Start hour")) {
+                        PrecisionStepper(
+                            ink: c,
+                            value: m.set(\.quietStart),
+                            range: 0...23,
+                            display: String(format: "%02d:00", m.config.quietStart)
+                        )
+                    }
+                    SettingRow(ink: c, title: m.t("结束时间", "End hour"), divider: false) {
+                        PrecisionStepper(
+                            ink: c,
+                            value: m.set(\.quietEnd),
+                            range: 0...23,
+                            display: String(format: "%02d:00", m.config.quietEnd)
+                        )
                     }
                 }
             }
-            Text(m.t("扩展只提供检测信息，无法授予安装权限。", "Extensions can only provide metadata.")).foregroundStyle(
-                m.ink.secondary)
+
+            SettingsGroup(ink: c, title: m.t("节能与流量保护", "Power & network conservation")) {
+                SettingRow(ink: c, title: m.t("低电量模式下暂停后台检查", "Suspend background checks in Low Power Mode")) {
+                    Toggle("", isOn: m.set(\.lowPower))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                SettingRow(
+                    ink: c,
+                    title: m.t("避免在热点或受限网络下载安装包", "Avoid downloads on expensive or constrained networks"),
+                    divider: false
+                ) {
+                    Toggle("", isOn: m.set(\.expensive))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+            }
         }
     }
-    var data: some View {
-        Surface {
+
+    // MARK: - Network & Sources
+
+    private var network: some View {
+        let c = m.ink
+        return VStack(alignment: .leading, spacing: 16) {
+            SettingsGroup(ink: c, title: m.t("区域与代理", "Region & proxy")) {
+                SettingRow(ink: c, title: m.t("App Store 地区", "App Store region")) {
+                    PulseMenuPicker(
+                        ink: c,
+                        options: ["cn", "us", "hk", "jp", "gb", "sg"].map {
+                            PulseMenuOption(value: $0, label: $0.uppercased())
+                        },
+                        selection: m.set(\.region),
+                        width: 112
+                    )
+                }
+
+                SettingRow(
+                    ink: c,
+                    title: m.t("连接方式", "Proxy mode"),
+                    subtitle: m.t("仅影响 PulseUpdate 自身请求，不改动系统代理", "Applies only to PulseUpdate requests"),
+                    divider: m.config.proxy == "custom"
+                ) {
+                    PulseSegmentedControl(
+                        ink: c,
+                        options: [
+                            PulseSegmentOption(value: "system", label: m.t("跟随系统", "System")),
+                            PulseSegmentOption(value: "direct", label: m.t("直连", "Direct")),
+                            PulseSegmentOption(value: "custom", label: m.t("自定义", "Custom")),
+                        ],
+                        selection: m.set(\.proxy),
+                        compact: true
+                    )
+                }
+
+                if m.config.proxy == "custom" {
+                    HStack(spacing: 10) {
+                        PulseTextField(
+                            ink: c, placeholder: "Host (e.g. 127.0.0.1)", text: m.set(\.proxyHost), monospaced: true
+                        )
+                        PulseTextField(
+                            ink: c,
+                            placeholder: "Port",
+                            text: Binding(
+                                get: { String(m.config.proxyPort) },
+                                set: {
+                                    if let v = Int($0), (1...65535).contains(v) { m.change { $0.proxyPort = v } }
+                                }
+                            ),
+                            monospaced: true
+                        )
+                        .frame(width: 96)
+                    }
+                    .padding(14)
+                }
+            }
+
+            SettingsGroup(
+                ink: c,
+                title: m.t("签名扩展规则", "Signed rule extensions"),
+                footer: m.t(
+                    "扩展规则仅提供公开版本检测元数据，无法授予任何安装包替换权限。",
+                    "Rule extensions supply metadata only and never grant install permissions.")
+            ) {
+                SettingRow(
+                    ink: c,
+                    title: m.t("启用签名扩展规则同步", "Enable signed rule updates"),
+                    divider: m.config.sync
+                ) {
+                    Toggle("", isOn: m.set(\.sync))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                if m.config.sync {
+                    VStack(alignment: .leading, spacing: 10) {
+                        PulseTextField(ink: c, placeholder: "HTTPS URL", text: m.set(\.rulesURL), monospaced: true)
+                        PulseTextField(
+                            ink: c,
+                            placeholder: "Ed25519 public key · Base64",
+                            text: m.set(\.ruleKey),
+                            monospaced: true
+                        )
+                        HStack {
+                            Spacer()
+                            PulseButton(
+                                ink: c,
+                                title: m.t("验证签名并同步", "Verify & sync"),
+                                icon: "checkmark.seal",
+                                kind: .subtle,
+                                size: .small
+                            ) {
+                                Task {
+                                    do {
+                                        try await Rules.sync(m.home, m.config)
+                                        m.message(m.t("已同步", "Synced"))
+                                    } catch { m.fail(error) }
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+    }
+
+    // MARK: - Data & Privacy
+
+    private var data: some View {
+        let c = m.ink
+        return VStack(alignment: .leading, spacing: 16) {
             if m.configError {
-                Button(m.t("备份损坏文件并恢复默认设置", "Back up damaged file and reset")) {
-                    do {
-                        try m.home.restore(JSONEncoder().encode(Settings()))
-                        m.configError = false
-                        m.config = Settings()
-                        m.refresh(online: false)
-                    } catch { m.fail(error) }
-                }
-            }
-            Toggle(
-                m.t("隐私模式，隐藏置顶、路径与问题备注并静音", "Privacy mode hides pins, paths and issue notes and mutes alerts"),
-                isOn: m.set(\.privacy))
-            Stepper(
-                m.t("备份保留 \(m.config.backupDays) 天", "Keep backups for \(m.config.backupDays) days"),
-                value: m.set(\.backupDays), in: 1...365)
-            Stepper(
-                m.t("备份上限 \(m.config.backupGB) GB", "Backup limit \(m.config.backupGB) GB"),
-                value: m.set(\.backupGB), in: 1...1000)
-            HStack {
-                Button(m.t("导出设置", "Export")) { file(false) }
-                Button(m.t("导入设置", "Import")) { file(true) }
-                Button(m.t("清理检查缓存", "Clear cache")) {
-                    let home = m.home
-                    Task {
+                HStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(c.danger)
+                    Text(
+                        m.t(
+                            "当前配置文件无法读取，已保留原文件。可导入备份或恢复默认设置。",
+                            "Configuration could not be read. Import a backup or reset.")
+                    )
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(c.text)
+                    Spacer()
+                    PulseButton(
+                        ink: c,
+                        title: m.t("备份并重置", "Back up & reset"),
+                        kind: .danger,
+                        size: .small
+                    ) {
                         do {
-                            try await Task.detached { try Store(home).clearCache() }.value
-                            m.message(m.t("已清理", "Cleared"))
+                            try m.home.restore(JSONEncoder().encode(Settings()))
+                            m.configError = false
+                            m.config = Settings()
+                            m.refresh(online: false)
                         } catch { m.fail(error) }
                     }
-                }.disabled(m.busy)
+                }
+                .padding(14)
+                .background(c.dangerSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(c.danger.opacity(0.28), lineWidth: 1)
+                )
             }
-            Text(
-                m.t(
-                    "配置导入前自动备份，联网授权和密钥不随配置迁移。",
-                    "Import backs up existing settings. Network consent and secrets are excluded.")
-            ).foregroundStyle(m.ink.secondary)
+
+            SettingsGroup(ink: c, title: m.t("隐私与备份保留策略", "Privacy & backup retention")) {
+                SettingRow(
+                    ink: c,
+                    title: m.t("隐私模式", "Privacy mode"),
+                    subtitle: m.t(
+                        "隐藏侧栏置顶、安装路径与问题备忘，并静音通知", "Hides pinned apps, install paths, issue notes, and mutes alerts")
+                ) {
+                    Toggle("", isOn: m.set(\.privacy))
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                SettingRow(ink: c, title: m.t("旧版应用包备份保留天数", "Keep app backups for")) {
+                    PrecisionStepper(
+                        ink: c,
+                        value: m.set(\.backupDays),
+                        range: 1...365,
+                        display: m.t("\(m.config.backupDays) 天", "\(m.config.backupDays)d")
+                    )
+                }
+
+                SettingRow(ink: c, title: m.t("本地备份空间上限", "Backup storage limit"), divider: false) {
+                    PrecisionStepper(
+                        ink: c,
+                        value: m.set(\.backupGB),
+                        range: 1...1000,
+                        display: "\(m.config.backupGB) GB"
+                    )
+                }
+            }
+
+            SettingsGroup(
+                ink: c,
+                title: m.t("配置迁移与缓存", "Configuration & cache"),
+                footer: m.t(
+                    "导入配置前会自动备份原文件；联网授权、代理地址与钥匙串凭据不会随配置导出。",
+                    "Imports back up existing settings automatically. Consent, proxy details, and Keychain secrets are excluded."
+                )
+            ) {
+                HStack(spacing: 10) {
+                    PulseButton(ink: c, title: m.t("导出设置", "Export"), icon: "square.and.arrow.up", kind: .secondary)
+                    {
+                        file(false)
+                    }
+                    PulseButton(
+                        ink: c, title: m.t("导入设置", "Import"), icon: "square.and.arrow.down", kind: .secondary
+                    ) {
+                        file(true)
+                    }
+                    Spacer()
+                    PulseButton(
+                        ink: c,
+                        title: m.t("清理检查缓存", "Clear cache"),
+                        icon: "trash",
+                        kind: .danger,
+                        disabled: m.busy
+                    ) {
+                        let home = m.home
+                        Task {
+                            do {
+                                try await Task.detached { try Store(home).clearCache() }.value
+                                m.message(m.t("已清理检查缓存", "Cache cleared"))
+                            } catch { m.fail(error) }
+                        }
+                    }
+                }
+                .padding(14)
+            }
         }
     }
-    func file(_ importing: Bool) {
+
+    private func file(_ importing: Bool) {
         let panel: NSSavePanel = importing ? NSOpenPanel() : NSSavePanel()
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = "PulseUpdate.json"
@@ -190,65 +519,199 @@ struct Preferences: View {
     }
 }
 
+// MARK: - Onboarding Modal
+
 struct Intro: View {
     @EnvironmentObject var m: Desk
+
     var body: some View {
+        let c = m.ink
         ZStack {
-            m.ink.veil.ignoresSafeArea().onTapGesture {}
+            c.veil
+                .ignoresSafeArea()
+                .onTapGesture {}
+
             VStack(alignment: .leading, spacing: 18) {
-                HStack {
-                    RadarMark().frame(width: 44, height: 44)
+                HStack(alignment: .center) {
+                    RadarMark()
+                        .frame(width: 44, height: 44)
+                        .shadow(color: c.accent.opacity(0.28), radius: 8, y: 3)
+
                     Spacer()
-                    Text("\(m.step) / 3").foregroundStyle(m.ink.secondary)
+
+                    // Step indicator dots
+                    HStack(spacing: 6) {
+                        ForEach(1...3, id: \.self) { index in
+                            Capsule()
+                                .fill(
+                                    index == m.step
+                                        ? c.accent : (index < m.step ? c.accent.opacity(0.4) : c.hairline)
+                                )
+                                .frame(width: index == m.step ? 18 : 6, height: 6)
+                        }
+                    }
                 }
+
                 switch m.step {
                 case 1:
-                    Text(m.t("已识别 \(m.apps.count) 个本机项目", "Found \(m.apps.count) local items")).font(.title2.bold())
-                    Text(
-                        m.t(
-                            "扫描只读应用信息。点击检查后，PulseUpdate 会直接访问相应的厂商或商店。不会在后台自动安装。",
-                            "Scanning reads app metadata locally. Checks contact publishers or stores. Nothing installs automatically."
-                        ))
-                case 2:
-                    Text(m.t("选择重点关注的应用", "Choose your favorites")).font(.title2.bold())
-                    ForEach(
-                        m.apps.filter {
-                            [
-                                Catalog.codex, "com.google.antigravity", "notion.id", "com.microsoft.VSCode",
-                                "com.tencent.xinWeChat",
-                            ].contains($0.app.bundle)
-                        }
-                    ) { f in
-                        Toggle(f.app.name, isOn: m.policy(f.id, \.star))
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(m.t("已识别 \(m.apps.count) 个本机项目", "Found \(m.apps.count) local items"))
+                            .font(.system(size: 20, weight: .bold))
+                            .tracking(-0.3)
+                            .foregroundStyle(c.text)
+                        Text(
+                            m.t(
+                                "首次启动仅在本地读取应用元数据。点击「立即检查」后，PulseUpdate 会直连官方公开源核对版本，绝不在后台自动安装任何软件。",
+                                "First launch only reads local app metadata. When you run a check, PulseUpdate queries official public feeds directly. Nothing ever installs automatically."
+                            )
+                        )
+                        .font(.system(size: 13))
+                        .lineSpacing(3.5)
+                        .foregroundStyle(c.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(m.t("可随时在详情中调整。", "You can change these choices later.")).font(.callout)
+
+                    VStack(spacing: 8) {
+                        introFact(
+                            icon: "checkmark.shield",
+                            text: m.t("核对代码签名、团队标识与架构兼容性", "Verifies code signatures, Team IDs & architecture"))
+                        introFact(
+                            icon: "arrow.uturn.backward.circle",
+                            text: m.t("独立安装包先验证并保留备份，安装前逐一确认", "Stages verified packages with rollback backups"))
+                    }
+                    .padding(12)
+                    .background(
+                        c.surfaceSubtle.opacity(0.75), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                case 2:
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(m.t("选择重点关注的应用", "Choose your favorites"))
+                            .font(.system(size: 20, weight: .bold))
+                            .tracking(-0.3)
+                            .foregroundStyle(c.text)
+                        Text(
+                            m.t(
+                                "星标应用支持更高频的检查节奏与置顶快捷入口，可随时调整。",
+                                "Starred apps stay pinned in the sidebar with faster check intervals.")
+                        )
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(c.secondary)
+                    }
+
+                    let suggested = m.apps.filter {
+                        [
+                            Catalog.codex, "com.google.antigravity", "notion.id", "com.microsoft.VSCode",
+                            "com.tencent.xinWeChat",
+                        ].contains($0.app.bundle)
+                    }
+                    if !suggested.isEmpty {
+                        SettingsGroup(ink: c) {
+                            ForEach(Array(suggested.enumerated()), id: \.element.id) { idx, f in
+                                HStack(spacing: 10) {
+                                    CleanAppIcon(f: f, size: 24)
+                                    Text(f.app.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(c.text)
+                                    Spacer()
+                                    Toggle("", isOn: m.policy(f.id, \.star))
+                                        .labelsHidden()
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                if idx < suggested.count - 1 {
+                                    Rectangle().fill(c.line).frame(height: 1).padding(.leading, 46)
+                                }
+                            }
+                        }
+                    }
+
                 default:
-                    Text(m.t("按你的节奏提醒", "Choose how to stay informed")).font(.title2.bold())
-                    Toggle(m.t("允许定期联网检查", "Enable periodic online checks"), isOn: m.set(\.automatic))
-                    Toggle(
-                        m.t("发送系统通知", "Allow notifications"),
-                        isOn: Binding(get: { m.config.notifications }, set: { m.permissions($0) }))
-                    Toggle(
-                        m.t("登录时静默启动", "Start at login"),
-                        isOn: Binding(get: { SMAppService.mainApp.status == .enabled }, set: { m.login($0) }))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(m.t("按你的节奏保持更新", "Choose how to stay informed"))
+                            .font(.system(size: 20, weight: .bold))
+                            .tracking(-0.3)
+                            .foregroundStyle(c.text)
+                        Text(m.t("随时可在设置与菜单栏快速切换专注模式。", "Adjust anytime in Settings or from the menu bar."))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(c.secondary)
+                    }
+
+                    SettingsGroup(ink: c) {
+                        SettingRow(ink: c, title: m.t("允许定期联网检查", "Enable periodic online checks")) {
+                            Toggle("", isOn: m.set(\.automatic)).labelsHidden().toggleStyle(.switch).controlSize(
+                                .small)
+                        }
+                        SettingRow(ink: c, title: m.t("发送系统通知", "Allow system notifications")) {
+                            Toggle(
+                                "",
+                                isOn: Binding(get: { m.config.notifications }, set: { m.permissions($0) })
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
+                        SettingRow(ink: c, title: m.t("登录时静默启动", "Start silently at login"), divider: false) {
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { SMAppService.mainApp.status == .enabled }, set: { m.login($0) })
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                        }
+                    }
                 }
+
                 HStack {
-                    Button(m.t("跳过", "Skip")) { finish() }.buttonStyle(.plain)
+                    PulseButton(ink: c, title: m.t("跳过", "Skip"), kind: .ghost, size: .regular) {
+                        finish()
+                    }
                     Spacer()
-                    Button {
+                    if m.step > 1 {
+                        PulseButton(ink: c, title: m.t("上一步", "Back"), kind: .secondary, size: .regular) {
+                            m.step -= 1
+                        }
+                    }
+                    PulseButton(
+                        ink: c,
+                        title: m.step == 3 ? m.t("开始使用", "Get started") : m.t("继续", "Continue"),
+                        trailingIcon: m.step == 3 ? "checkmark" : "arrow.right",
+                        kind: .primary,
+                        size: .regular
+                    ) {
                         if m.step < 3 { m.step += 1 } else { finish() }
-                    } label: {
-                        ActionLabel(
-                            ink: m.ink, text: m.step == 3 ? m.t("完成", "Finish") : m.t("继续", "Continue"),
-                            kind: .solid)
-                    }.buttonStyle(Press())
-                }.padding(.top, 16)
-            }.lineSpacing(4).frame(width: 390).padding(30).foregroundStyle(m.ink.text).background(
-                m.ink.paper, in: RoundedRectangle(cornerRadius: 22)
-            ).shadow(radius: 25)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            .frame(width: 432)
+            .padding(26)
+            .background(c.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(c.hairline, lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(c.dark ? 0.55 : 0.18), radius: 30, y: 12)
         }
     }
-    func finish() {
+
+    private func introFact(icon: String, text: String) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(m.ink.accent)
+                .frame(width: 18)
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(m.ink.text)
+            Spacer()
+        }
+    }
+
+    private func finish() {
         m.step = 0
         m.change { $0.onboarded = true }
         m.go(.all)

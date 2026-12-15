@@ -39,20 +39,25 @@ import UpdateRadarCore
         withExtendedLifetime(delegate) { app.run() }
     }
 }
+
 @MainActor final class WindowController: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     let m: Desk
     var instance: Lease?
     var window: NSWindow!
     var item: NSStatusItem?
+    var popover: NSPopover?
+    var statusMenu: NSMenu?
     var timer: Timer?
     var hotkey: EventHotKeyRef?
     var handler: EventHandlerRef?
     var quitting = false
+
     init(_ home: Home, testing: Bool) {
         m = Desk(home: home)
         m.testing = testing
         super.init()
     }
+
     func applicationDidFinishLaunching(_ n: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let login =
@@ -60,7 +65,7 @@ import UpdateRadarCore
             && event?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue
                 == DescType(keyAELaunchedAsLogInItem)
         let selfTest = m.testing && CommandLine.arguments.contains("--self-test")
-        let frame = NSRect(x: 0, y: 0, width: 1056, height: 734)
+        let frame = NSRect(x: 0, y: 0, width: 1080, height: 740)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         window =
             selfTest
@@ -78,17 +83,12 @@ import UpdateRadarCore
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 840, height: 620)
         window.center()
+
         if !m.testing {
             window.setFrameAutosaveName("PulseUpdateMain")
             DistributedNotificationCenter.default().addObserver(
                 self, selector: #selector(show), name: .init("org.pulseupdate.show"), object: nil)
-            item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            let menu = NSMenu()
-            menu.delegate = self
-            item?.menu = menu
-            item?.button?.image = NSImage(
-                systemSymbolName: "waveform.path.ecg", accessibilityDescription: "PulseUpdate")
-            item?.button?.imagePosition = .imageLeading
+            setupStatusItem()
             installShortcutHandler()
             timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
                 Task { @MainActor in self?.tick() }
@@ -99,8 +99,10 @@ import UpdateRadarCore
                 self, selector: #selector(exited(_:)), name: NSWorkspace.didTerminateApplicationNotification,
                 object: nil)
         }
+
         m.changed = { [weak self] in self?.update() }
         update()
+
         if m.testing {
             window.collectionBehavior = [.transient, .ignoresCycle]
             window.order(.below, relativeTo: 0)
@@ -109,6 +111,7 @@ import UpdateRadarCore
         } else {
             NSApp.setActivationPolicy(.accessory)
         }
+
         m.refresh(online: false)
         Task {
             await m.scanTask?.value
@@ -119,6 +122,79 @@ import UpdateRadarCore
             }
         }
     }
+
+    private func setupStatusItem() {
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let menu = NSMenu()
+        menu.delegate = self
+        statusMenu = menu
+
+        if let button = statusItem.button {
+            button.image = NSImage(
+                systemSymbolName: "waveform.path.ecg", accessibilityDescription: "PulseUpdate")
+            button.imagePosition = .imageLeading
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        }
+        item = statusItem
+
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        let root = MenuBarPopover(
+            onOpenMain: { [weak self] in
+                self?.closePopover()
+                self?.show()
+            },
+            onSelectApp: { [weak self] id in
+                self?.closePopover()
+                self?.m.go(.overview, id)
+                self?.show()
+            },
+            onOpenSettings: { [weak self] in
+                self?.closePopover()
+                self?.preferences()
+            },
+            onQuit: { [weak self] in
+                self?.closePopover()
+                NSApp.terminate(nil)
+            }
+        )
+        .environmentObject(m)
+        let controller = NSHostingController(rootView: root)
+        controller.sizingOptions = .preferredContentSize
+        pop.contentViewController = controller
+        popover = pop
+    }
+
+    @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
+        if NSApp.currentEvent?.type == .rightMouseUp, let menu = statusMenu, let statusItem = item {
+            closePopover()
+            statusItem.menu = menu
+            statusItem.button?.performClick(nil)
+            statusItem.menu = nil
+            return
+        }
+        togglePopover()
+    }
+
+    private func togglePopover() {
+        guard let pop = popover, let button = item?.button else { return }
+        if pop.isShown {
+            pop.performClose(nil)
+        } else {
+            pop.appearance =
+                m.config.appearance == "system" ? nil : NSAppearance(named: m.night ? .darkAqua : .aqua)
+            pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            pop.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    private func closePopover() {
+        popover?.performClose(nil)
+    }
+
     @objc func exited(_ note: Notification) {
         guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
             let bundle = app.bundleIdentifier
@@ -127,12 +203,14 @@ import UpdateRadarCore
         if !rows.isEmpty { Task { await m.notify(rows) } }
         m.objectWillChange.send()
     }
+
     @objc func woke() {
         Task {
             try? await Task.sleep(for: .seconds(Int.random(in: 5...45)))
             tick()
         }
     }
+
     func tick() {
         guard !m.testing, m.ready, !m.busy else { return }
         if m.config.automatic && !(m.config.lowPower && ProcessInfo.processInfo.isLowPowerModeEnabled) {
@@ -141,7 +219,9 @@ import UpdateRadarCore
             Task { await m.notify(m.apps) }
         }
     }
+
     @objc func show() {
+        closePopover()
         if !m.testing { NSApp.setActivationPolicy(.regular) }
         if !NSScreen.screens.contains(where: {
             $0.visibleFrame.intersection(window.frame).width > 160
@@ -156,24 +236,31 @@ import UpdateRadarCore
             NSApp.activate()
         }
     }
+
     @objc func preferences() {
         m.go(.settings)
         show()
     }
+
     @objc func check() { m.refresh(online: true) }
     @objc func focus() { m.change { $0.focus.toggle() } }
+
     @objc func select(_ sender: NSMenuItem) {
         m.go(.overview, sender.representedObject as? String)
         show()
     }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         show()
         return false
     }
+
     func windowWillClose(_ n: Notification) { if !m.testing && !quitting { NSApp.setActivationPolicy(.accessory) } }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         CommandLine.arguments.contains("--background-test")
     }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if m.installing {
             m.message(m.t("正在切换应用，请稍后退出", "Finish installation before quitting"))
@@ -186,6 +273,7 @@ import UpdateRadarCore
         }
         if quitting { return .terminateNow }
         quitting = true
+        closePopover()
         timer?.invalidate()
         m.scanTask?.cancel()
         if m.savesPending > 0 {
@@ -197,6 +285,7 @@ import UpdateRadarCore
         }
         return .terminateNow
     }
+
     func applicationWillTerminate(_ n: Notification) {
         if let hotkey { UnregisterEventHotKey(hotkey) }
         if let handler { RemoveEventHandler(handler) }
@@ -204,6 +293,7 @@ import UpdateRadarCore
         instance?.unlock()
         if m.testing { try? FileManager.default.removeItem(at: m.home.root) }
     }
+
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         func add(_ title: String, _ action: Selector, _ value: String? = nil) {
@@ -233,11 +323,15 @@ import UpdateRadarCore
             withTitle: m.t("退出", "Quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"
         ).target = NSApp
     }
+
     func update() {
         let count = m.updates.filter { !m.config.focus || m.config.policy($0.id).star }.count
         item?.button?.title = count == 0 || m.config.privacy ? "" : " \(count)"
-        window.appearance = m.config.appearance == "system" ? nil : NSAppearance(named: m.night ? .darkAqua : .aqua)
+        let appAppearance = m.config.appearance == "system" ? nil : NSAppearance(named: m.night ? .darkAqua : .aqua)
+        window.appearance = appAppearance
+        popover?.appearance = appAppearance
         window.appearance?.performAsCurrentDrawingAppearance { window.contentView?.needsDisplay = true }
+
         let main = NSMenu()
         let app = NSMenu(title: "PulseUpdate")
         app.addItem(withTitle: m.t("设置…", "Settings…"), action: #selector(preferences), keyEquivalent: ",").target =
@@ -246,6 +340,7 @@ import UpdateRadarCore
             withTitle: m.t("退出 PulseUpdate", "Quit PulseUpdate"), action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q")
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = app
+
         let edit = NSMenu(title: m.t("编辑", "Edit"))
         for (name, key, action) in [
             (m.t("剪切", "Cut"), "x", #selector(NSText.cut(_:))),
@@ -256,12 +351,14 @@ import UpdateRadarCore
             edit.addItem(withTitle: name, action: action, keyEquivalent: key)
         }
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+
         let win = NSMenu(title: m.t("窗口", "Window"))
         win.addItem(withTitle: m.t("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         win.addItem(withTitle: m.t("显示窗口", "Show window"), action: #selector(show), keyEquivalent: "0").target =
             self
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = win
         NSApp.mainMenu = main
+
         if m.testing { return }
         if m.config.shortcut && hotkey == nil {
             let id = EventHotKeyID(signature: 0x5075_6C73, id: 17)
@@ -276,6 +373,7 @@ import UpdateRadarCore
             self.hotkey = nil
         }
     }
+
     func installShortcutHandler() {
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(

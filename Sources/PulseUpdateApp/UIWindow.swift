@@ -1,332 +1,861 @@
+import AppKit
 import SwiftUI
 import UpdateRadarCore
 
-struct Glyph: View {
-    @EnvironmentObject var m: Desk
-    let f: Finding
-    var size: CGFloat = 44
-    var body: some View {
-        Group {
-            if let image = m.icons[f.id] {
-                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-            } else {
-                Image(systemName: f.app.owner == .subscription ? "antenna.radiowaves.left.and.right" : "terminal")
-                    .resizable().scaledToFit().padding(size * 0.19).foregroundStyle(m.ink.green)
-            }
-        }.frame(width: size, height: size).background(m.ink.gray, in: RoundedRectangle(cornerRadius: size * 0.24))
-            .accessibilityHidden(true)
-    }
-}
-struct Surface<Body: View>: View {
-    @EnvironmentObject var m: Desk
-    @ViewBuilder var content: () -> Body
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) { content() }.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16).background(m.ink.gray, in: RoundedRectangle(cornerRadius: 15))
-    }
-}
-struct Empty: View {
-    @EnvironmentObject var m: Desk
-    let icon: String, title: String, sub: String
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 34)).foregroundStyle(m.ink.green)
-            Text(title).font(.title3.bold())
-            Text(sub).foregroundStyle(m.ink.secondary).multilineTextAlignment(.center).frame(maxWidth: 370)
-        }.frame(maxWidth: .infinity).padding(.vertical, 70)
-    }
-}
-
 struct Dashboard: View {
     @EnvironmentObject var m: Desk
-    @Environment(\.colorScheme) var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
     var c: Ink { m.ink }
+
     var body: some View {
         GeometryReader { geometry in
+            let wideInspector = geometry.size.width >= 960
+            let sidebarWidth: CGFloat = geometry.size.width < 940 ? 192 : 212
+            let inspectorWidth: CGFloat = geometry.size.width >= 1120 ? 396 : 368
+            let supportsInspector = ![.tasks, .timeline, .settings].contains(m.page)
+            let showSplitInspector = wideInspector && supportsInspector && m.current != nil
+            let showFullInspector = !showSplitInspector && m.current != nil
+
             HStack(spacing: 0) {
-                sidebar.frame(width: geometry.size.width < 960 ? 184 : 214)
-                Rectangle().fill(c.sidebarLine).frame(width: 1)
+                sidebar
+                    .frame(width: sidebarWidth)
+
+                Rectangle()
+                    .fill(c.sidebarLine)
+                    .frame(width: 1)
+
                 VStack(spacing: 0) {
-                    header
-                    Rectangle().fill(c.line).frame(height: 1)
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            Color.clear.frame(height: 0).id("top")
-                            Group {
-                                if let f = m.current {
-                                    Inspector(f: f)
-                                } else {
-                                    switch m.page {
-                                    case .settings: Preferences()
-                                    case .tasks: TaskList()
-                                    case .timeline: Timeline()
-                                    default: list
+                    header(showBack: showFullInspector)
+
+                    Rectangle()
+                        .fill(c.line)
+                        .frame(height: 1)
+
+                    HStack(spacing: 0) {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                Color.clear.frame(height: 0).id("top")
+                                Group {
+                                    if showFullInspector, let f = m.current {
+                                        Inspector(f: f, embedded: false)
+                                    } else {
+                                        switch m.page {
+                                        case .settings: Preferences()
+                                        case .tasks: TaskList()
+                                        case .timeline: Timeline()
+                                        default: list(compactRow: showSplitInspector)
+                                        }
                                     }
                                 }
-                            }.padding(.horizontal, 24).padding(.bottom, 20)
-                        }.onChange(of: m.page) { proxy.scrollTo("top", anchor: .top) }
-                            .onChange(of: m.selected) { proxy.scrollTo("top", anchor: .top) }
-                    }
-                    footer
-                }.frame(maxWidth: .infinity, maxHeight: .infinity).background(c.paper)
-            }.foregroundStyle(c.text)
-        }.background(c.paper)
-            .overlay(alignment: .top) {
-                if !m.toast.isEmpty {
-                    Text(m.toast).padding(.horizontal, 18).padding(.vertical, 9).background(c.text, in: Capsule())
-                        .foregroundStyle(c.paper).padding(.top, 22).allowsHitTesting(false)
-                }
-            }
-            .disabled(m.step > 0).overlay { if m.step > 0 { Intro() } }
-            .alert(
-                m.t("需要处理", "Attention"),
-                isPresented: Binding(get: { !m.alert.isEmpty }, set: { if !$0 { m.alert = "" } })
-            ) {
-                Button(m.t("知道了", "OK")) { m.alert = "" }
-            } message: {
-                Text(m.alert)
-            }
-            .environment(\.colorScheme, m.night ? .dark : .light)
-            .tint(c.fill).font(.system(size: 14))
-    }
-    var sidebar: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 9) {
-                RadarMark().frame(width: 32, height: 32).shadow(color: c.fill.opacity(0.2), radius: 6, y: 4)
-                Text("PulseUpdate").font(.system(size: 17, weight: .bold, design: .rounded))
-            }
-            .padding(.leading, 8).padding(.top, 43).padding(.bottom, 20)
-            ForEach(Page.allCases.filter { $0 != .settings }, id: \.self) { p in nav(p) }
-            Divider().padding(.vertical, 11).padding(.horizontal, 10)
-            if !m.config.privacy {
-                Text(m.t("重点关注", "PINNED")).font(.caption.bold()).foregroundStyle(c.secondary).padding(.leading, 13)
-                ForEach(m.stars.prefix(3)) { f in
-                    Button {
-                        m.go(.stars, f.id)
-                    } label: {
-                        HStack {
-                            Glyph(f: f, size: 23)
-                            Text(f.app.name).lineLimit(1)
-                            Spacer()
-                            if [.available, .published].contains(f.status) {
-                                Circle().fill(c.fill).frame(width: 7, height: 7)
+                                .padding(.horizontal, showSplitInspector ? 18 : 24)
+                                .padding(.top, 16)
+                                .padding(.bottom, 22)
                             }
-                        }.padding(.horizontal, 10).frame(height: 30).contentShape(Rectangle())
-                    }.buttonStyle(Press())
+                            .onChange(of: m.page) { proxy.scrollTo("top", anchor: .top) }
+                            .onChange(of: m.selected) {
+                                if !showSplitInspector { proxy.scrollTo("top", anchor: .top) }
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(c.canvas)
+
+                        if showSplitInspector, let f = m.current {
+                            Rectangle()
+                                .fill(c.line)
+                                .frame(width: 1)
+
+                            InspectorPane(f: f)
+                                .frame(width: inspectorWidth)
+                                .transition(reduced ? .identity : .move(edge: .trailing).combined(with: .opacity))
+                        }
+                    }
+                    .animation(reduced ? nil : .easeOut(duration: 0.18), value: showSplitInspector)
+
+                    footer
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(c.canvas)
+            }
+            .foregroundStyle(c.text)
+        }
+        .background(c.canvas)
+        .overlay(alignment: .top) {
+            if !m.toast.isEmpty {
+                HStack(spacing: 7) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(c.verified)
+                    Text(m.toast)
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(c.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(c.hairline, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(c.dark ? 0.45 : 0.14), radius: 12, y: 5)
+                .foregroundStyle(c.text)
+                .padding(.top, 16)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .disabled(m.step > 0)
+        .overlay { if m.step > 0 { Intro() } }
+        .alert(
+            m.t("需要处理", "Attention"),
+            isPresented: Binding(get: { !m.alert.isEmpty }, set: { if !$0 { m.alert = "" } })
+        ) {
+            Button(m.t("知道了", "OK")) { m.alert = "" }
+        } message: {
+            Text(m.alert)
+        }
+        .environment(\.colorScheme, m.night ? .dark : .light)
+        .tint(c.accent)
+        .font(.system(size: 13))
+    }
+
+    // MARK: - Sidebar
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // Brand lockup aligned below macOS traffic lights
+            HStack(spacing: 9) {
+                RadarMark()
+                    .frame(width: 26, height: 26)
+                    .shadow(color: c.accent.opacity(c.dark ? 0.35 : 0.22), radius: 5, y: 2)
+                Text("PulseUpdate")
+                    .font(.system(size: 15, weight: .bold))
+                    .tracking(-0.2)
+                    .foregroundStyle(c.text)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 38)
+            .padding(.bottom, 16)
+
+            // Main workspace navigation
+            ForEach([Page.overview, .stars, .all, .tasks], id: \.self) { p in
+                navItem(p)
+            }
+
+            Rectangle()
+                .fill(c.sidebarLine.opacity(0.8))
+                .frame(height: 1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+
+            // Diagnostics & history
+            ForEach([Page.timeline, .sources], id: \.self) { p in
+                navItem(p)
+            }
+
+            // Pinned watchlist shortcuts
+            if !m.config.privacy && !m.stars.isEmpty {
+                Rectangle()
+                    .fill(c.sidebarLine.opacity(0.8))
+                    .frame(height: 1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+
+                Text(m.t("重点关注", "Pinned"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(c.tertiary)
+                    .padding(.horizontal, 11)
+                    .padding(.bottom, 4)
+
+                ForEach(m.stars.prefix(4)) { f in
+                    PinnedRow(f: f)
                 }
             }
-            Spacer(minLength: 2)
-            nav(.settings)
-        }.padding(.horizontal, 11).padding(.bottom, 15)
-            .background(alignment: .bottom) { Tides(ink: c).frame(height: 68).padding(.bottom, 56).opacity(0.7) }
-            .background(LinearGradient(colors: [c.fog, c.mist], startPoint: .top, endPoint: .bottom))
+
+            Spacer(minLength: 8)
+
+            Rectangle()
+                .fill(c.sidebarLine.opacity(0.8))
+                .frame(height: 1)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 6)
+
+            navItem(.settings)
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 12)
+        .background {
+            ZStack {
+                c.sidebarFallback
+                VisualEffectBackdrop(material: .sidebar, blendingMode: .behindWindow, dark: c.dark)
+                c.sidebarOverlay
+            }
+        }
     }
-    func nav(_ p: Page) -> some View {
+
+    private func navCount(_ p: Page) -> Int {
+        switch p {
+        case .overview: m.updates.count
+        case .stars: m.stars.count
+        case .tasks: m.actionableTasksCount
+        case .sources: m.issues.count
+        default: 0
+        }
+    }
+
+    private func navItem(_ p: Page) -> some View {
         let selected = m.page == p
-        let n = p == .overview ? m.updates.count : p == .stars ? m.stars.count : p == .sources ? m.issues.count : 0
-        return Button {
+        let count = navCount(p)
+        return SidebarNavRow(
+            ink: c,
+            title: m.title(p),
+            symbol: p.symbol,
+            count: count,
+            isWarning: p == .sources,
+            isSelected: selected
+        ) {
             m.go(p)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: p.symbol).frame(width: 20).font(.system(size: 16, weight: .medium))
-                Text(m.title(p)).fontWeight(selected ? .bold : .medium)
-                Spacer()
-                if n > 0 {
-                    Text("\(n)").font(.system(size: 13, weight: .semibold, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(p == .sources ? c.error : c.green)
-                }
-            }.padding(.horizontal, 12).frame(height: 38).background(
-                selected ? c.selected : .clear, in: RoundedRectangle(cornerRadius: 10)
-            )
-            .foregroundStyle(selected ? c.green : c.text).contentShape(Rectangle())
-        }.buttonStyle(Press()).accessibilityIdentifier(p.rawValue)
+        }
+        .accessibilityIdentifier(p.rawValue)
     }
-    var header: some View {
+
+    // MARK: - Unified Header
+
+    private func header(showBack: Bool) -> some View {
         HStack(spacing: 12) {
-            if m.current != nil {
+            if showBack {
                 Button {
-                    m.selected = nil
-                    m.note = ""
-                    m.summary = ""
+                    m.inspect(nil)
                 } label: {
-                    Image(systemName: "chevron.left").font(.title3.bold()).frame(width: 30, height: 30).background(
-                        c.gray, in: Circle())
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(m.t("返回", "Back"))
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(c.text)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(c.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(c.hairline, lineWidth: 1)
+                    )
                 }
-                .buttonStyle(Press()).keyboardShortcut(.cancelAction).help(m.t("返回", "Back"))
+                .buttonStyle(Press())
+                .keyboardShortcut(.cancelAction)
+                .help(m.t("返回", "Back"))
             }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(m.current?.app.name ?? m.title(m.page)).font(.system(size: 23, weight: .bold)).lineLimit(1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(showBack ? (m.current?.app.name ?? m.title(m.page)) : m.title(m.page))
+                    .font(.system(size: 20, weight: .bold))
+                    .tracking(-0.3)
+                    .foregroundStyle(c.text)
+                    .lineLimit(1)
+
                 Text(
                     m.lastCheck.map {
-                        m.t("上次检查 ", "Checked ") + $0.formatted(date: .abbreviated, time: .shortened)
-                    } ?? m.t("尚未联网检查", "No online check yet")
-                ).font(.caption).foregroundStyle(c.secondary)
+                        m.t("上次检查 ", "Checked ") + DateFormatHelper.stamp($0, zh: m.zh)
+                    } ?? m.t("尚未联网检查 · 仅本机扫描", "Local scan only · not checked online")
+                )
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(c.secondary)
             }
-            Spacer()
-            if m.current == nil && ![.tasks, .settings].contains(m.page) {
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField(m.t("搜索", "Search"), text: $m.query).textFieldStyle(.plain)
-                    if !m.query.isEmpty {
-                        Button {
-                            m.query = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                        }.buttonStyle(.plain)
-                    }
-                }.padding(.horizontal, 12).frame(width: 144, height: 34).foregroundStyle(c.secondary).background(
-                    c.gray, in: Capsule())
+
+            Spacer(minLength: 10)
+
+            if !showBack && ![.tasks, .settings].contains(m.page) {
+                PulseSearchField(ink: c, placeholder: m.t("搜索应用或标识", "Search apps"), text: $m.query)
+                    .frame(width: 192)
             }
-            Button {
-                if m.busy { m.scanTask?.cancel() } else { m.refresh(online: true, only: m.selected) }
-            } label: {
-                ActionLabel(
-                    ink: c, text: m.busy ? m.t("停止", "Stop") : m.t("立即检查", "Check now"),
-                    icon: m.busy ? "stop.fill" : "arrow.clockwise", kind: .solid, tall: 34)
-            }.buttonStyle(Press()).keyboardShortcut("r", modifiers: .command).accessibilityIdentifier("check")
-        }.padding(.horizontal, 24).padding(.top, 28).padding(.bottom, 17)
+
+            PulseButton(
+                ink: c,
+                title: m.busy ? m.t("停止", "Stop") : m.t("立即检查", "Check now"),
+                icon: m.busy ? "stop.fill" : "arrow.clockwise",
+                kind: m.busy ? .secondary : .primary,
+                size: .regular
+            ) {
+                if m.busy {
+                    m.scanTask?.cancel()
+                } else {
+                    m.refresh(online: true, only: showBack ? m.selected : nil)
+                }
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .accessibilityIdentifier("check")
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 18)
+        .padding(.bottom, 14)
+        .background(c.surface)
     }
-    var footer: some View {
-        HStack(spacing: 7) {
+
+    // MARK: - Bottom Status Bar
+
+    private var footer: some View {
+        HStack(spacing: 10) {
             if m.busy {
-                ProgressView().controlSize(.small)
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.78)
+                Text(m.t("正在检查官方来源…", "Checking official sources…"))
+                    .foregroundStyle(c.accentText)
             } else {
-                Image(systemName: m.issues.isEmpty ? "macbook" : "exclamationmark.circle").foregroundStyle(
-                    m.issues.isEmpty ? c.green : c.error)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(m.issues.isEmpty ? c.verified : c.warning)
+                        .frame(width: 6.5, height: 6.5)
+                    Text(m.t("已识别 \(m.apps.count) 项", "\(m.apps.count) detected"))
+                        .monospacedDigit()
+                }
+                if !m.issues.isEmpty {
+                    Text("·").foregroundStyle(c.tertiary)
+                    Button {
+                        m.go(.sources)
+                    } label: {
+                        Text(m.t("\(m.issues.count) 项来源提示", "\(m.issues.count) source notices"))
+                            .fontWeight(.medium)
+                            .foregroundStyle(c.warning)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            Text(m.busy ? m.t("正在检查…", "Checking…") : m.t("已识别 \(m.apps.count) 项", "\(m.apps.count) detected"))
-            if !m.issues.isEmpty {
-                Button(m.t("查看 \(m.issues.count) 项来源提示", "\(m.issues.count) source notices")) { m.go(.sources) }
-                    .buttonStyle(.plain).foregroundStyle(c.error)
-            }
+
             Spacer()
+
+            if m.config.privacy {
+                HStack(spacing: 4) {
+                    Image(systemName: "eye.slash")
+                        .font(.system(size: 11))
+                    Text(m.t("隐私模式", "Privacy"))
+                }
+                .foregroundStyle(c.secondary)
+            }
+
             Button {
                 m.change { $0.focus.toggle() }
             } label: {
-                Label(
-                    m.config.focus ? m.t("仅提醒星标", "Starred only") : m.t("专注模式", "Focus"),
-                    systemImage: m.config.focus ? "moon.fill" : "moon")
-            }.buttonStyle(.plain).foregroundStyle(m.config.focus ? c.green : c.secondary)
-        }.font(.system(size: 12, weight: .medium)).foregroundStyle(c.secondary).padding(.horizontal, 24).frame(
-            height: 42
-        ).overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 1) }
-    }
-    var list: some View {
-        LazyVStack(alignment: .leading, spacing: 0) {
-            if m.page == .stars { Subscriptions().padding(.vertical, 10) }
-            let filters: [String] =
-                m.page == .overview
-                ? [m.t("全部", "All"), m.t("可验证安装包", "Verifiable"), m.t("其他渠道", "Other channels")]
-                : m.page == .all
-                    ? [
-                        m.t("全部", "All"), m.t("已是最新", "Current"), m.t("待确认", "Unconfirmed"),
-                        m.t("已暂停或锁定", "On hold"),
-                    ] : m.page == .sources ? [m.t("需要关注", "Needs attention"), m.t("已查询来源", "Checked sources")] : []
-            if !filters.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(filters.indices, id: \.self) { i in
-                        Button {
-                            m.filter = i
-                        } label: {
-                            ActionLabel(ink: c, text: filters[i], kind: m.filter == i ? .subtle : .gray, tall: 28)
-                        }.buttonStyle(Press())
-                    }
-                    Spacer()
-                    if m.page == .overview && !m.updates.isEmpty {
-                        Button(m.t("批量处理", "Batch…")) { m.go(.tasks) }.buttonStyle(.plain).foregroundStyle(c.green)
-                    }
-                }.padding(.vertical, 10)
+                HStack(spacing: 5) {
+                    Image(systemName: m.config.focus ? "moon.fill" : "moon")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Text(m.config.focus ? m.t("仅提醒星标", "Starred only") : m.t("专注模式", "Focus"))
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(m.config.focus ? c.accentText : c.secondary)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    m.config.focus ? c.accentSoft : .clear,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                )
             }
-            if m.shown.isEmpty {
-                if m.page == .overview && m.query.isEmpty && m.filter == 0 {
-                    Empty(
-                        icon: "antenna.radiowaves.left.and.right",
-                        title: m.lastCheck == nil
-                            ? m.t("开始检查应用", "Check for updates") : m.t("没有已确认的新版本", "No confirmed updates"),
-                        sub: m.t(
-                            "选择「立即检查」访问官方来源，也可以在全部应用中查看本机版本。",
-                            "Check official sources or browse installed versions in Library."))
-                } else {
-                    Empty(
-                        icon: m.page.symbol, title: m.t("没有匹配的项目", "No results"),
-                        sub: m.t("尝试切换筛选条件或添加订阅。", "Change your filters or add a subscription."))
+            .buttonStyle(.plain)
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(c.secondary)
+        .padding(.horizontal, 20)
+        .frame(height: 36)
+        .background(c.surface)
+        .overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 1) }
+    }
+
+    // MARK: - List View
+
+    private func list(compactRow: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if m.page == .overview && (m.lastCheck != nil || !m.updates.isEmpty) {
+                overviewSummaryStrip
+            }
+
+            if m.page == .stars {
+                Subscriptions()
+            }
+
+            let filterOptions = pageFilterOptions()
+            if !filterOptions.isEmpty {
+                HStack(spacing: 10) {
+                    PulseSegmentedControl(
+                        ink: c,
+                        options: filterOptions,
+                        selection: $m.filter,
+                        compact: compactRow
+                    )
+                    Spacer(minLength: 8)
+                    if m.page == .overview && !m.updates.isEmpty {
+                        PulseButton(
+                            ink: c,
+                            title: m.t("批量处理", "Batch tasks"),
+                            icon: "checklist",
+                            kind: .subtle,
+                            size: .small
+                        ) {
+                            m.go(.tasks)
+                        }
+                    }
                 }
             }
-            ForEach(m.shown) { f in
-                AppRow(f: f)
-                Divider().padding(.leading, 62)
+
+            if m.shown.isEmpty {
+                emptyContent
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(m.shown.enumerated()), id: \.element.id) { index, f in
+                        AppRow(f: f, compact: compactRow)
+                        if index < m.shown.count - 1 {
+                            Rectangle()
+                                .fill(c.line)
+                                .frame(height: 1)
+                                .padding(.leading, compactRow ? 56 : 64)
+                        }
+                    }
+                }
+                .background(c.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(c.hairline, lineWidth: 1)
+                )
+                .shadow(color: c.cardShadow, radius: 5, y: 2)
             }
+        }
+    }
+
+    private var overviewSummaryStrip: some View {
+        HStack(spacing: 10) {
+            SummaryMetricTile(
+                ink: c,
+                title: m.t("待更新", "Updates"),
+                value: "\(m.updates.count)",
+                accent: c.accent,
+                active: m.filter == 0
+            ) {
+                m.filter = 0
+            }
+            SummaryMetricTile(
+                ink: c,
+                title: m.t("可核验安装包", "Verifiable"),
+                value: "\(m.verifiableCount)",
+                accent: c.verified,
+                active: m.filter == 1
+            ) {
+                m.filter = 1
+            }
+            SummaryMetricTile(
+                ink: c,
+                title: m.t("来源提示", "Notices"),
+                value: "\(m.issues.count)",
+                accent: m.issues.isEmpty ? c.secondary : c.warning,
+                active: false
+            ) {
+                m.go(.sources)
+            }
+        }
+    }
+
+    private func pageFilterOptions() -> [PulseSegmentOption<Int>] {
+        switch m.page {
+        case .overview:
+            [
+                PulseSegmentOption(value: 0, label: m.t("全部", "All"), badge: m.updates.count),
+                PulseSegmentOption(value: 1, label: m.t("可核验安装包", "Verifiable"), badge: m.verifiableCount),
+                PulseSegmentOption(
+                    value: 2, label: m.t("其他渠道", "Other channels"),
+                    badge: max(0, m.updates.count - m.verifiableCount)
+                ),
+            ]
+        case .all:
+            [
+                PulseSegmentOption(value: 0, label: m.t("全部", "All")),
+                PulseSegmentOption(value: 1, label: m.t("已是最新", "Current")),
+                PulseSegmentOption(value: 2, label: m.t("待确认", "Unconfirmed")),
+                PulseSegmentOption(value: 3, label: m.t("已暂停或锁定", "On hold")),
+            ]
+        case .sources:
+            [
+                PulseSegmentOption(value: 0, label: m.t("需要关注", "Needs attention"), badge: m.issues.count),
+                PulseSegmentOption(value: 1, label: m.t("已查询来源", "Checked sources")),
+            ]
+        default:
+            []
+        }
+    }
+
+    @ViewBuilder
+    private var emptyContent: some View {
+        if m.page == .overview && m.query.isEmpty && m.filter == 0 {
+            EmptyStateView(
+                ink: c,
+                icon: m.lastCheck == nil ? "antenna.radiowaves.left.and.right" : "checkmark.seal",
+                title: m.lastCheck == nil
+                    ? m.t("开始检查软件更新", "Ready to check updates")
+                    : m.t("所有应用均已核对完成", "No confirmed updates"),
+                subtitle: m.t(
+                    "点击「立即检查」访问各软件官方公开来源，也可以在「全部应用」查看本机版本与签名。",
+                    "Check official publisher feeds or browse installed versions in Library."
+                ),
+                actionTitle: m.busy ? "" : m.t("立即检查", "Check now")
+            ) {
+                m.refresh(online: true)
+            }
+        } else {
+            EmptyStateView(
+                ink: c,
+                icon: m.page.symbol,
+                title: m.t("没有匹配的项目", "No matching items"),
+                subtitle: m.t("尝试切换筛选条件、清空搜索词或添加新的订阅。", "Try another filter, clear search, or add a subscription.")
+            )
         }
     }
 }
 
+// MARK: - Sidebar Subviews
+
+private struct SidebarNavRow: View {
+    let ink: Ink
+    let title: String
+    let symbol: String
+    let count: Int
+    let isWarning: Bool
+    let isSelected: Bool
+    let action: () -> Void
+    @LocalState private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: isSelected ? .semibold : .medium))
+                    .frame(width: 18)
+                    .foregroundStyle(isSelected ? ink.accent : ink.secondary)
+
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? ink.text : ink.text.opacity(0.88))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(
+                            isWarning ? ink.warning : (isSelected ? ink.accentText : ink.secondary)
+                        )
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 2)
+                        .background(
+                            isWarning
+                                ? ink.warningSoft
+                                : (isSelected ? ink.surface : ink.surfaceSubtle.opacity(0.9)),
+                            in: Capsule()
+                        )
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(
+                isSelected ? ink.accentSoft : (hovered ? ink.hover : .clear),
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct PinnedRow: View {
+    @EnvironmentObject var m: Desk
+    let f: Finding
+    @LocalState private var hovered = false
+
+    var body: some View {
+        let c = m.ink
+        let isSelected = m.selected == f.id
+        Button {
+            if m.page == .tasks || m.page == .timeline || m.page == .settings {
+                m.go(.stars, f.id)
+            } else {
+                m.inspect(f.id)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                CleanAppIcon(f: f, size: 20)
+                Text(f.app.name)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? c.text : c.text.opacity(0.86))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if [.available, .published].contains(f.status) && !f.outdated {
+                    Circle()
+                        .fill(c.accent)
+                        .frame(width: 6.5, height: 6.5)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 29)
+            .background(
+                isSelected ? c.accentSoft : (hovered ? c.hover : .clear),
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct SummaryMetricTile: View {
+    let ink: Ink
+    let title: String
+    let value: String
+    let accent: Color
+    let active: Bool
+    let action: () -> Void
+    @LocalState private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(ink.secondary)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 20, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(accent)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                active
+                    ? ink.accentSoft.opacity(ink.dark ? 0.55 : 0.65)
+                    : (hovered ? ink.surfaceElevated : ink.surface),
+                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(active ? ink.accentBorder : ink.hairline, lineWidth: 1)
+            )
+            .shadow(color: ink.cardShadow, radius: 4, y: 1.5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(Press())
+        .onHover { hovered = $0 }
+    }
+}
+
+// MARK: - Precision App Row
+
 struct AppRow: View {
     @EnvironmentObject var m: Desk
     let f: Finding
-    @LocalState private var over = false
+    var compact: Bool = false
+    @LocalState private var hovered = false
+
+    private var hasUpdate: Bool {
+        if let r = f.release, r.version != f.app.version && f.status != .unknown && !f.outdated {
+            return true
+        }
+        return false
+    }
+
+    private var isWarningStatus: Bool {
+        f.outdated || [.failed, .unknown, .conflict, .withdrawn, .incompatible].contains(f.status)
+    }
+
     var body: some View {
         let c = m.ink
+        let isSelected = m.selected == f.id
+        let isStarred = m.config.policy(f.id).star
+
         HStack(spacing: 12) {
-            Glyph(f: f)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text(f.app.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
+            CleanAppIcon(f: f, size: compact ? 34 : 38)
+
+            VStack(alignment: .leading, spacing: 3.5) {
+                HStack(spacing: 5) {
+                    Text(f.app.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(c.text)
+                        .lineLimit(1)
+
+                    if f.release?.security == true && hasUpdate {
+                        SemanticPill(
+                            text: m.t("重要", "Security"),
+                            foreground: c.danger,
+                            background: c.dangerSoft
+                        )
+                    }
+
                     Button {
                         m.star(f.id)
                     } label: {
-                        let star = m.config.policy(f.id).star
-                        Image(systemName: star ? "star.fill" : "star").foregroundStyle(
-                            star ? c.star : c.secondary.opacity(over ? 0.95 : 0.45)
-                        ).frame(width: 22, height: 21)
-                    }.buttonStyle(Press()).help(m.t("切换星标", "Toggle star")).accessibilityLabel(
-                        m.t("切换星标", "Toggle star"))
+                        Image(systemName: isStarred ? "star.fill" : "star")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(isStarred ? c.star : c.tertiary.opacity(hovered ? 0.9 : 0.38))
+                            .frame(width: 20, height: 20)
+                    }
+                    .buttonStyle(.plain)
+                    .help(m.t("切换星标", "Toggle star"))
+                    .accessibilityLabel(m.t("切换星标", "Toggle star"))
                 }
-                HStack(spacing: 7) {
+
+                // Version transition line
+                HStack(spacing: 6) {
                     if !f.app.version.isEmpty {
-                        Text(f.app.version).foregroundStyle(c.secondary)
+                        Text(f.app.version)
+                            .foregroundStyle(c.secondary)
                     } else if f.app.installed {
-                        Text(m.t("本机版本未知", "Local version unknown")).foregroundStyle(c.secondary)
+                        Text(m.t("本机版本未知", "Local version unknown"))
+                            .foregroundStyle(c.secondary)
+                    } else if f.release == nil {
+                        Text(m.t("未安装", "Not installed"))
+                            .foregroundStyle(c.secondary)
                     }
-                    if let r = f.release, r.version != f.app.version && f.status != .unknown && !f.outdated {
-                        Image(systemName: "arrow.right").font(.caption2).foregroundStyle(c.secondary)
-                        Text(r.version).foregroundStyle(c.green).fontWeight(.semibold)
+
+                    if hasUpdate, let r = f.release {
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(c.tertiary)
+                        Text(r.version)
+                            .foregroundStyle(c.accentText)
+                            .fontWeight(.semibold)
                     }
-                    if !f.app.installed && f.release == nil {
-                        Text(m.t("未安装", "Not installed")).foregroundStyle(c.secondary)
-                    }
-                }.font(.system(size: 13, design: .rounded)).fixedSize(horizontal: false, vertical: true)
-                if m.page == .sources {
-                    ForEach(f.sources.indices, id: \.self) { i in
-                        let e = f.sources[i]
-                        Text(e.host + " · " + (e.detail.isEmpty ? e.code : e.detail)).font(.caption)
-                            .foregroundStyle(e.detail.isEmpty ? c.green : c.error).fixedSize(
-                                horizontal: false, vertical: true)
-                    }
-                }
-            }
-            Spacer(minLength: 2)
-            VStack(alignment: .trailing, spacing: 5) {
-                Text(m.status(f)).font(.system(size: 12, weight: .medium)).foregroundStyle(
-                    [.failed, .unknown, .conflict, .withdrawn].contains(f.status) ? c.error : c.green)
-                Text(m.channel(f.app)).font(.caption).foregroundStyle(c.secondary)
-            }.fixedSize()
-            Button {
-                m.selected = f.id
-            } label: {
-                ActionLabel(ink: c, text: m.t("详情", "Details"), tall: 29)
-            }.buttonStyle(Press())
-        }.padding(.horizontal, 3).padding(.vertical, 13).frame(minHeight: 78)
-            .background(over ? c.gray.opacity(0.65) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle()).onTapGesture { m.selected = f.id }.onHover { over = $0 }
-            .contextMenu {
-                Button(m.t("检查此应用", "Check this app")) { m.refresh(online: true, only: f.id) }
-                Button(m.t("切换星标", "Toggle star")) { m.star(f.id) }
-                if !f.page.isEmpty && f.app.owner != .managed { Button(m.t("前往官网", "Official page")) { m.open(f) } }
-                if f.app.installed {
-                    Button(m.t("在访达中显示", "Reveal in Finder")) {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.id)])
+
+                    if !compact && m.page == .overview && f.canStage {
+                        Text("·").foregroundStyle(c.tertiary)
+                        HStack(spacing: 4) {
+                            Circle().fill(c.verified).frame(width: 5.5, height: 5.5)
+                            Text(m.t("可核验安装", "Verifiable"))
+                                .foregroundStyle(c.verified)
+                                .fontWeight(.medium)
+                        }
                     }
                 }
+                .font(.system(size: 12.5))
+                .monospacedDigit()
+                .lineLimit(1)
+
+                // Source diagnostic details when in Sources view
+                if m.page == .sources && !f.sources.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(f.sources.indices, id: \.self) { i in
+                            let e = f.sources[i]
+                            let ok = e.detail.isEmpty
+                            HStack(alignment: .top, spacing: 5) {
+                                Circle()
+                                    .fill(ok ? c.verified : c.warning)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .padding(.top, 4.5)
+                                Text(e.host + " · " + (ok ? "HTTP " + e.code : e.detail))
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ok ? c.secondary : c.warning)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
+
+            Spacer(minLength: 8)
+
+            // Trailing column: status / channel / quick action
+            if m.page == .overview {
+                HStack(spacing: 10) {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(m.channel(f.app))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(c.secondary)
+                        if let dateStr = f.release?.date, !dateStr.isEmpty, !compact {
+                            Text(DateFormatHelper.published(dateStr, zh: m.zh))
+                                .font(.system(size: 11.5))
+                                .monospacedDigit()
+                                .foregroundStyle(c.tertiary)
+                        }
+                    }
+                    .fixedSize()
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    VStack(alignment: .trailing, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(
+                                    isWarningStatus
+                                        ? c.warning
+                                        : (hasUpdate ? c.accent : (f.status == .current ? c.verified : c.tertiary))
+                                )
+                                .frame(width: 6, height: 6)
+                            Text(m.status(f))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(
+                                    isWarningStatus
+                                        ? c.warning
+                                        : (hasUpdate
+                                            ? c.accentText : (f.status == .current ? c.verified : c.secondary))
+                                )
+                        }
+                        Text(m.channel(f.app))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(c.tertiary)
+                    }
+                    .fixedSize()
+
+                    if m.page == .sources && !compact {
+                        SymbolButton(
+                            ink: c,
+                            sign: "arrow.clockwise",
+                            hint: m.t("重新检查此应用", "Recheck this app"),
+                            size: 26
+                        ) {
+                            m.refresh(online: true, only: f.id)
+                        }
+                        .disabled(m.busy)
+                    }
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, compact ? 10 : 12)
+        .frame(minHeight: compact ? 58 : 66)
+        .background(
+            isSelected ? c.accentSoft.opacity(c.dark ? 0.55 : 0.72) : (hovered ? c.hover : .clear)
+        )
+        .overlay(alignment: .leading) {
+            if isSelected {
+                Rectangle()
+                    .fill(c.accent)
+                    .frame(width: 3)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { m.inspect(f.id) }
+        .onHover { hovered = $0 }
+        .contextMenu {
+            Button(m.t("检查此应用", "Check this app")) { m.refresh(online: true, only: f.id) }
+            Button(m.t("切换星标", "Toggle star")) { m.star(f.id) }
+            if !f.page.isEmpty && f.app.owner != .managed {
+                Button(m.t("前往官网", "Official page")) { m.open(f) }
+            }
+            if f.app.installed {
+                Button(m.t("在访达中显示", "Reveal in Finder")) {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.id)])
+                }
+            }
+        }
     }
 }
