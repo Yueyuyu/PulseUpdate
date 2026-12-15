@@ -28,7 +28,7 @@ func sample() -> App {
     #expect(Catalog.probes(a, Settings()).1.first?.kind == "store")
     a.owner = .independent
     a.bundle = Catalog.codex
-    #expect(Catalog.probes(a, Settings()).1.isEmpty)
+    #expect(Catalog.probes(a, Settings()).1.first?.kind == "sparkle_appcast")
     #expect(!HTTP.permitted(URL(string: "https://localhost/")!))
     #expect(!HTTP.permitted(URL(string: "https://127.0.0.1/")!))
     #expect(!Catalog.validRepo("abc/../foo"))

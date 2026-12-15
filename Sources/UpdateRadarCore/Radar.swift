@@ -1,7 +1,7 @@
 import Foundation
 
 package enum Radar {
-    static let parserRevision = 5
+    static let parserRevision = 6
 
     static func hydrateFromHTTPCache(
         _ finding: Finding, _ settings: Settings, _ db: Store, _ extra: Recipe?
@@ -79,7 +79,10 @@ package enum Radar {
         }
         if probes.isEmpty {
             result.status = .unavailable
-            result.reason = a.bundle == Catalog.codex ? "opt-in" : (page.isEmpty ? "unknown" : "manual")
+            let hasOptionalFeed =
+                Catalog.builtins[a.bundle] == nil && extra == nil && a.owner != .store && a.owner != .managed
+                && (!a.feed.isEmpty || !a.sparkle.isEmpty || !a.github.isEmpty)
+            result.reason = hasOptionalFeed ? "opt-in" : (page.isEmpty ? "unknown" : "manual")
             return result
         }
         var releases = [(Release, String)]()
@@ -153,9 +156,10 @@ package enum Radar {
                 cached = nil
             }
             if let prior = cached {
-                if prior.status == .paused && !policy.paused
-                    || prior.app.bundle == Catalog.codex && !policy.early && prior.release != nil
-                {
+                let disabledOptionalFeed =
+                    Catalog.builtins[prior.app.bundle] == nil && ext[prior.app.bundle] == nil
+                    && prior.app.owner != .store && !policy.early && prior.release != nil
+                if prior.status == .paused && !policy.paused || disabledOptionalFeed {
                     cached = nil
                 }
                 if let r = prior.release, let origin = prior.sources.first(where: { !$0.version.isEmpty })?.origin,
@@ -180,6 +184,7 @@ package enum Radar {
                 let scope = appVersion + "|" + settings.region + "|" + String(policy.prerelease)
                 feedChanged =
                     cached?.status == .failed
+                    || (cached?.status == .unavailable && !probes.isEmpty)
                     || (!probes.isEmpty
                         && probes.allSatisfy { (try? db.get(Client.key($0, scope), Cache.self)) == nil })
             }

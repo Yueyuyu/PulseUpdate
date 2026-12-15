@@ -367,6 +367,17 @@ struct Inspector: View {
                     ) {
                         m.openAppStoreUpdates()
                     }
+                } else if m.canEnableOptionalFeed(f) {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("启用公开源检测", "Enable feed check"),
+                        icon: "antenna.radiowaves.left.and.right",
+                        kind: .primary,
+                        size: .regular,
+                        disabled: m.busy
+                    ) {
+                        m.enableOptionalFeed(f)
+                    }
                 }
 
                 if f.app.installed {
@@ -688,32 +699,42 @@ struct Inspector: View {
                 }
             }
 
-            if f.app.bundle == Catalog.codex || !f.app.feed.isEmpty || !f.app.sparkle.isEmpty
-                || !f.app.github.isEmpty
-            {
-                if f.app.bundle == Catalog.codex || Catalog.builtins[f.app.bundle] == nil {
-                    let feedList = [f.app.feed, f.app.sparkle, f.app.github].filter { !$0.isEmpty }.joined(
-                        separator: " ")
-                    SettingsGroup(
+            if m.hasOptionalFeed(f) {
+                let feedList = [f.app.feed, f.app.sparkle, f.app.github].filter { !$0.isEmpty }.joined(
+                    separator: "\n")
+                SettingsGroup(
+                    ink: c,
+                    title: m.t("应用内发现的可选公开源", "Discovered optional public feed"),
+                    footer: feedList
+                ) {
+                    SettingRow(
                         ink: c,
-                        title: m.t("可选公开源授权", "Optional public feed"),
-                        footer: f.app.bundle != Catalog.codex ? feedList : ""
+                        title: m.t("允许检查公开源", "Allow public feed checks"),
+                        subtitle: m.t("授权后将查询上述应用自带源地址", "Query the embedded publisher feed listed below"),
+                        divider: false
                     ) {
-                        SettingRow(
-                            ink: c,
-                            title: m.t("允许检查公开源", "Allow public feed checks"),
-                            subtitle: m.t("可能早于客户端灰度推送", "May appear before in-app rollout"),
-                            divider: false
-                        ) {
-                            Toggle("", isOn: m.policy(f.id, \.early))
-                                .labelsHidden()
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                        }
+                        Toggle("", isOn: optionalFeedBinding)
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
                     }
                 }
             }
         }
+    }
+
+    private var optionalFeedBinding: Binding<Bool> {
+        Binding(
+            get: { m.config.policy(f.id).early },
+            set: { enabled in
+                if enabled {
+                    m.enableOptionalFeed(f)
+                } else {
+                    m.change { $0.policies[f.id, default: Policy()].early = false }
+                    m.refresh(online: false, only: f.id)
+                }
+            }
+        )
     }
 
     // MARK: - Tab 2: Per-App Policy
@@ -721,6 +742,16 @@ struct Inspector: View {
     private var policySection: some View {
         VStack(alignment: .leading, spacing: 14) {
             SettingsGroup(ink: c, title: m.t("检查与提醒开关", "Monitoring controls")) {
+                if m.hasOptionalFeed(f) {
+                    SettingRow(
+                        ink: c,
+                        title: m.t("允许检查公开源", "Allow public feed checks"),
+                        subtitle: m.t("启用应用包内自带的第三方更新源", "Enable embedded third-party update feed")
+                    ) {
+                        Toggle("", isOn: optionalFeedBinding).labelsHidden().toggleStyle(.switch).controlSize(
+                            .small)
+                    }
+                }
                 SettingRow(ink: c, title: m.t("暂停检查", "Pause checks")) {
                     Toggle("", isOn: m.policy(f.id, \.paused)).labelsHidden().toggleStyle(.switch).controlSize(
                         .small)

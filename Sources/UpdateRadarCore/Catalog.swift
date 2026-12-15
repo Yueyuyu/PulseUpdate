@@ -168,7 +168,6 @@ package enum Catalog {
                 ]
             )
         }
-        if a.bundle == codex && !p.early { return (r?.page ?? "", []) }
         var probes = [Probe]()
         if let r, r.kind != "manual" { probes.append(Probe(r.kind, r.source, r.field ?? "")) }
         if let extra { probes.append(Probe(extra.kind, extra.source, extra.field ?? "")) }

@@ -265,6 +265,19 @@ enum Page: String, CaseIterable {
             set: { v in self.change { $0.policies[id, default: Policy()][keyPath: key] = v } })
     }
     func star(_ id: String) { change { $0.policies[id, default: Policy()].star.toggle() } }
+    func hasOptionalFeed(_ f: Finding) -> Bool {
+        Catalog.builtins[f.app.bundle] == nil
+            && (!f.app.feed.isEmpty || !f.app.sparkle.isEmpty || !f.app.github.isEmpty)
+    }
+    func canEnableOptionalFeed(_ f: Finding) -> Bool {
+        f.app.owner != .store && f.app.owner != .managed && hasOptionalFeed(f) && !config.policy(f.id).early
+    }
+    func enableOptionalFeed(_ f: Finding) {
+        guard !testing else { return }
+        change { $0.policies[f.id, default: Policy()].early = true }
+        message(t("已为 \(f.app.name) 启用公开源检测", "Enabled public feed check for \(f.app.name)"))
+        refresh(online: true, only: f.id)
+    }
     func refresh(online: Bool, due: Bool = false, only: String? = nil) {
         guard !busy else { return }
         busy = true

@@ -829,60 +829,7 @@ struct AppRow: View {
 
                 Spacer(minLength: 8)
 
-                // Trailing column: uniform fixed-width action column or status
-                if m.page == .overview || (m.page == .stars && hasUpdate) {
-                    HStack(spacing: 10) {
-                        inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
-
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isSelected ? c.accent : c.tertiary)
-                            .frame(width: 10)
-                    }
-                } else {
-                    HStack(spacing: 8) {
-                        VStack(alignment: .trailing, spacing: 3) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(
-                                        isWarningStatus
-                                            ? c.warning
-                                            : (hasUpdate
-                                                ? c.accent : (f.status == .current ? c.verified : c.tertiary))
-                                    )
-                                    .frame(width: 6, height: 6)
-                                Text(m.status(f))
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(
-                                        isWarningStatus
-                                            ? c.warning
-                                            : (hasUpdate
-                                                ? c.accentText : (f.status == .current ? c.verified : c.secondary))
-                                    )
-                            }
-                            Text(m.channel(f.app))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(c.tertiary)
-                        }
-                        .fixedSize()
-
-                        if m.page == .sources && !compact {
-                            SymbolButton(
-                                ink: c,
-                                sign: "arrow.clockwise",
-                                hint: m.t("重新检查此应用", "Recheck this app"),
-                                size: 26
-                            ) {
-                                m.refresh(online: true, only: f.id)
-                            }
-                            .disabled(m.busy)
-                        }
-
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(isSelected ? c.accent : c.tertiary)
-                    }
-                }
+                trailingColumn(isSelected: isSelected, staged: staged, isActive: isActive, isQueued: isQueued)
             }
 
             // Inline live progress or status tray directly inside the row
@@ -956,6 +903,83 @@ struct AppRow: View {
                 Button(m.t("在访达中显示", "Reveal in Finder")) {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: f.id)])
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func trailingColumn(isSelected: Bool, staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
+        let c = m.ink
+        if m.page == .overview || (m.page == .stars && hasUpdate) {
+            HStack(spacing: 10) {
+                inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                    .frame(width: 10)
+            }
+        } else if m.canEnableOptionalFeed(f) {
+            HStack(spacing: 10) {
+                PulseButton(
+                    ink: c,
+                    title: m.t("启用检测", "Enable"),
+                    icon: "antenna.radiowaves.left.and.right",
+                    kind: .subtle,
+                    size: .small,
+                    fixedWidth: compact ? 90 : 98,
+                    disabled: m.busy
+                ) {
+                    m.enableOptionalFeed(f)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isSelected ? c.accent : c.tertiary)
+                    .frame(width: 10)
+            }
+        } else {
+            HStack(spacing: 8) {
+                VStack(alignment: .trailing, spacing: 3) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(
+                                isWarningStatus
+                                    ? c.warning
+                                    : (hasUpdate
+                                        ? c.accent : (f.status == .current ? c.verified : c.tertiary))
+                            )
+                            .frame(width: 6, height: 6)
+                        Text(m.status(f))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(
+                                isWarningStatus
+                                    ? c.warning
+                                    : (hasUpdate
+                                        ? c.accentText : (f.status == .current ? c.verified : c.secondary))
+                            )
+                    }
+                    Text(m.channel(f.app))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.tertiary)
+                }
+                .fixedSize()
+
+                if m.page == .sources && !compact {
+                    SymbolButton(
+                        ink: c,
+                        sign: "arrow.clockwise",
+                        hint: m.t("重新检查此应用", "Recheck this app"),
+                        size: 26
+                    ) {
+                        m.refresh(online: true, only: f.id)
+                    }
+                    .disabled(m.busy)
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(isSelected ? c.accent : c.tertiary)
             }
         }
     }

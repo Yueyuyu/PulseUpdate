@@ -20,9 +20,6 @@ extension WindowController {
             else { throw Problem("Version mismatch") }
             let online = args.contains("--online")
             if online {
-                for row in m.apps where row.app.bundle == Catalog.codex {
-                    m.change { $0.policies[row.id, default: Policy()].early = true }
-                }
                 m.refresh(online: true)
                 await m.scanTask?.value
             }
