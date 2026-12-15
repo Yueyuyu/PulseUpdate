@@ -181,4 +181,46 @@ private func fixture(_ u: URL, _ version: String) throws {
     // Homebrew cask JSON version parser extracts version cleanly
     let caskJSON = Data(#"{"casks":[{"token":"dbx","version":"0.6.81","installed":"0.6.77"}]}"#.utf8)
     #expect(Installer.caskVersion(fromJSON: caskJSON) == "0.6.81")
+
+    // Universal Purchase Mac App Store lookup (kind: "software" + MacDesktop-MacDesktop)
+    let keynoteStore = Data(
+        """
+        {"resultCount":1,"results":[{
+          "bundleId":"com.apple.Keynote","kind":"software","version":"16.0","trackId":361285480,
+          "minimumOsVersion":"26.0","currentVersionReleaseDate":"2026-11-18T17:01:14Z",
+          "trackViewUrl":"https://apps.apple.com/cn/app/keynote/id361285480",
+          "supportedDevices":["MacDesktop-MacDesktop","iPhone17,1"]
+        }]}
+        """.utf8)
+    let keynoteApp = App(
+        name: "Keynote Creator Studio", bundle: "com.apple.Keynote",
+        path: "/Applications/Keynote Creator Studio.app",
+        version: "15.3", owner: .store)
+    let keynoteRel = try Parser.read(
+        keynoteStore, probe: Probe("store", "https://itunes.apple.com/lookup?bundleId=com.apple.Keynote"),
+        app: keynoteApp, policy: Policy())
+    #expect(keynoteRel.version == "16.0")
+    #expect(keynoteRel.trackId == "361285480")
+
+    // Antigravity probes omit deprecated auto-updater 404 endpoint
+    var agyWithFeed = App(
+        name: "Antigravity", bundle: "com.google.antigravity", path: "/Applications/Antigravity.app",
+        version: "2.40.1", team: "EQHXZ8M8AV", owner: .vendor)
+    agyWithFeed.feed = "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/"
+    let agyProbes = Catalog.probes(agyWithFeed, settings).1
+    #expect(agyProbes.count == 1)
+    #expect(agyProbes.first?.kind == "antigravity")
+
+    // Concurrent range splitter partitions bytes contiguously without gaps or overlap
+    let ranges = Installer.chunkRanges(total: 260_658_476, streams: 6)
+    #expect(ranges.count == 6)
+    #expect(ranges.first?.0 == 0)
+    #expect(ranges.last?.1 == 260_658_475)
+    var covered: Int64 = 0
+    for i in ranges.indices {
+        #expect(ranges[i].0 <= ranges[i].1)
+        if i > 0 { #expect(ranges[i].0 == ranges[i - 1].1 + 1) }
+        covered += ranges[i].1 - ranges[i].0 + 1
+    }
+    #expect(covered == 260_658_476)
 }

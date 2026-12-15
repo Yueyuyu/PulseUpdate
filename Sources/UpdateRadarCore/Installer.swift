@@ -34,6 +34,249 @@ enum Exchange {
         return "review"
     }
 }
+private func formatSpeed(_ bytesPerSecond: Double) -> String {
+    guard bytesPerSecond.isFinite && bytesPerSecond > 0 else { return "" }
+    if bytesPerSecond >= 1_048_576 {
+        return String(format: "%.1f MB/s", bytesPerSecond / 1_048_576)
+    }
+    return String(format: "%.0f KB/s", max(1, bytesPerSecond / 1024))
+}
+
+private func writeAll(fd: Int32, data: Data, at offset: Int64) throws {
+    try data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var done = 0
+        while done < raw.count {
+            let n = Darwin.pwrite(fd, base.advanced(by: done), raw.count - done, off_t(offset + Int64(done)))
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw Problem("Disk write failed (\(errno))")
+            }
+            done += n
+        }
+    }
+}
+
+private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let allowHTTPSRedirects: Bool
+    init(allowHTTPSRedirects: Bool) { self.allowHTTPSRedirects = allowHTTPSRedirects }
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        if allowHTTPSRedirects, let next = request.url, HTTP.permitted(next) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+}
+
+private final class RangeProgressTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private let total: Int64
+    private let startedAt = Date()
+    private let progress: @Sendable (Double) -> Void
+    private let status: @Sendable (String) -> Void
+    private var written: Int64 = 0
+    private var lastReport = Date.distantPast
+    private var lastFraction: Double = -1
+
+    init(
+        total: Int64,
+        progress: @escaping @Sendable (Double) -> Void,
+        status: @escaping @Sendable (String) -> Void
+    ) {
+        self.total = total
+        self.progress = progress
+        self.status = status
+    }
+
+    func add(_ bytes: Int64) {
+        let now = Date()
+        lock.lock()
+        written += bytes
+        let current = written
+        let fraction = total > 0 ? min(1.0, Double(current) / Double(total)) : 0
+        let shouldEmit =
+            now.timeIntervalSince(lastReport) >= 0.12
+            || lastFraction < 0 || fraction - lastFraction >= 0.01 || fraction >= 1.0
+        if shouldEmit {
+            lastReport = now
+            lastFraction = fraction
+        }
+        lock.unlock()
+        guard shouldEmit else { return }
+        let elapsed = max(0.25, now.timeIntervalSince(startedAt))
+        let speed = formatSpeed(Double(current) / elapsed)
+        let writtenText = ByteCountFormatter.string(fromByteCount: current, countStyle: .file)
+        let expectedText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+        progress(fraction * 0.85)
+        let suffix = speed.isEmpty ? "" : " · \(speed)"
+        status("正在并发下载官方安装包 · \(writtenText) / \(expectedText)\(suffix)")
+    }
+
+    func totalWritten() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return written
+    }
+}
+
+private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private let fd: Int32
+    private let startOffset: Int64
+    private let expectedLength: Int64
+    private let allowHTTPSRedirects: Bool
+    private let expectedURL: URL
+    private let tracker: RangeProgressTracker
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var activeTask: URLSessionDataTask?
+    private var cancelled = false
+    private var bytesWritten: Int64 = 0
+    private var writeError: Error?
+
+    init(
+        fd: Int32,
+        startOffset: Int64,
+        expectedLength: Int64,
+        allowHTTPSRedirects: Bool,
+        expectedURL: URL,
+        tracker: RangeProgressTracker
+    ) {
+        self.fd = fd
+        self.startOffset = startOffset
+        self.expectedLength = expectedLength
+        self.allowHTTPSRedirects = allowHTTPSRedirects
+        self.expectedURL = expectedURL
+        self.tracker = tracker
+    }
+
+    func run(url: URL, configuration: URLSessionConfiguration) async throws {
+        let copy = (configuration.copy() as? URLSessionConfiguration) ?? configuration
+        let session = URLSession(configuration: copy, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        var req = URLRequest(url: url)
+        req.setValue("bytes=\(startOffset)-\(startOffset + expectedLength - 1)", forHTTPHeaderField: "Range")
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                lock.lock()
+                if cancelled {
+                    lock.unlock()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = cont
+                let task = session.dataTask(with: req)
+                self.activeTask = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            lock.lock()
+            cancelled = true
+            let task = activeTask
+            lock.unlock()
+            task?.cancel()
+            session.invalidateAndCancel()
+        }
+    }
+
+    private func finish(_ result: Result<Void, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        activeTask = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        if allowHTTPSRedirects, let next = request.url, HTTP.permitted(next) {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+            let finalURL = http.url, allowHTTPSRedirects ? HTTP.permitted(finalURL) : finalURL == expectedURL
+        else {
+            lock.lock()
+            writeError = Problem("Range response unsupported")
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+        lock.lock()
+        let currentOffset = startOffset + bytesWritten
+        let nextTotal = bytesWritten + Int64(data.count)
+        let alreadyFailed = writeError != nil
+        lock.unlock()
+        guard !alreadyFailed else {
+            dataTask.cancel()
+            return
+        }
+        guard nextTotal <= expectedLength else {
+            lock.lock()
+            writeError = Problem("Range chunk exceeded expected length")
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        do {
+            try writeAll(fd: fd, data: data, at: currentOffset)
+            lock.lock()
+            bytesWritten = nextTotal
+            lock.unlock()
+            tracker.add(Int64(data.count))
+        } catch {
+            lock.lock()
+            writeError = error
+            lock.unlock()
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let err = writeError
+        let wasCancelled = cancelled
+        let written = bytesWritten
+        lock.unlock()
+        if wasCancelled {
+            finish(.failure(CancellationError()))
+            return
+        }
+        if let err {
+            finish(.failure(err))
+            return
+        }
+        if let error {
+            finish(.failure(error))
+            return
+        }
+        guard written == expectedLength else {
+            finish(.failure(Problem("Incomplete range chunk")))
+            return
+        }
+        finish(.success(()))
+    }
+}
+
 private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let destination: URL
@@ -47,6 +290,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
     private var moveError: Error?
     private var lastFraction: Double = -1
     private var lastReport: Date = .distantPast
+    private var startedAt: Date = Date()
 
     init(
         destination: URL,
@@ -61,6 +305,83 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
     }
 
     func download(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
+        if let (finalURL, headResponse, total) = await probeHead(url: url, configuration: configuration) {
+            do {
+                return try await downloadRanged(
+                    finalURL: finalURL, headResponse: headResponse, total: total, configuration: configuration)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                try? FileManager.default.removeItem(at: destination)
+                progress(0)
+                status("正在切换单连接下载官方安装包…")
+            }
+        }
+        return try await downloadSingle(url: url, configuration: configuration)
+    }
+
+    private func probeHead(url: URL, configuration: URLSessionConfiguration) async -> (URL, HTTPURLResponse, Int64)?
+    {
+        let copy = (configuration.copy() as? URLSessionConfiguration) ?? configuration
+        copy.timeoutIntervalForRequest = 12
+        copy.timeoutIntervalForResource = 15
+        let guardDelegate = RedirectGuard(allowHTTPSRedirects: allowHTTPSRedirects)
+        let session = URLSession(configuration: copy, delegate: guardDelegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        guard let (_, response) = try? await session.data(for: req),
+            let http = response as? HTTPURLResponse,
+            http.statusCode == 200,
+            let finalURL = http.url,
+            allowHTTPSRedirects ? HTTP.permitted(finalURL) : finalURL == url
+        else { return nil }
+        let acceptRanges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
+        let total = http.expectedContentLength
+        guard acceptRanges.contains("bytes"), total >= 16_000_000, total <= Verification.limit else { return nil }
+        return (finalURL, http, total)
+    }
+
+    private func downloadRanged(
+        finalURL: URL, headResponse: HTTPURLResponse, total: Int64, configuration: URLSessionConfiguration
+    ) async throws -> URLResponse {
+        let streams = total >= 48_000_000 ? 6 : 4
+        let ranges = Installer.chunkRanges(total: total, streams: streams)
+        guard !ranges.isEmpty else { throw Problem("Empty download range") }
+        let fd = Darwin.open(destination.path, O_CREAT | O_RDWR | O_TRUNC, 0o600)
+        guard fd >= 0 else { throw Problem("Cannot create download target") }
+        defer { Darwin.close(fd) }
+        guard Darwin.ftruncate(fd, off_t(total)) == 0 else { throw Problem("Cannot size download target") }
+        let tracker = RangeProgressTracker(total: total, progress: progress, status: status)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for (start, end) in ranges {
+                let length = end - start + 1
+                let worker = RangeChunkWorker(
+                    fd: fd, startOffset: start, expectedLength: length,
+                    allowHTTPSRedirects: allowHTTPSRedirects, expectedURL: finalURL, tracker: tracker)
+                group.addTask {
+                    try await worker.run(url: finalURL, configuration: configuration)
+                }
+            }
+            try await group.waitForAll()
+        }
+        guard tracker.totalWritten() == total else { throw Problem("Incomplete ranged download") }
+        return headResponse
+    }
+
+    private func resetSingleState() {
+        lock.lock()
+        startedAt = Date()
+        lastFraction = -1
+        lastReport = .distantPast
+        moved = false
+        moveError = nil
+        lock.unlock()
+    }
+
+    private func downloadSingle(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
+        resetSingleState()
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await withTaskCancellationHandler {
@@ -120,6 +441,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
             totalBytesExpectedToWrite > 0
             ? min(1.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)) : -1
         lock.lock()
+        let start = startedAt
         let shouldEmit =
             now.timeIntervalSince(lastReport) >= 0.12
             || (fraction >= 0 && (lastFraction < 0 || fraction - lastFraction >= 0.01 || fraction >= 1.0))
@@ -129,15 +451,18 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         }
         lock.unlock()
         guard shouldEmit else { return }
+        let elapsed = max(0.25, now.timeIntervalSince(start))
+        let speed = formatSpeed(Double(totalBytesWritten) / elapsed)
+        let suffix = speed.isEmpty ? "" : " · \(speed)"
         let writtenText = ByteCountFormatter.string(fromByteCount: totalBytesWritten, countStyle: .file)
         if fraction >= 0 {
             let expectedText = ByteCountFormatter.string(
                 fromByteCount: totalBytesExpectedToWrite, countStyle: .file)
             progress(fraction * 0.85)
-            status("正在下载官方安装包 · \(writtenText) / \(expectedText)")
+            status("正在下载官方安装包 · \(writtenText) / \(expectedText)\(suffix)")
         } else {
             progress(0)
-            status("正在下载官方安装包 · 已下载 \(writtenText)")
+            status("正在下载官方安装包 · 已下载 \(writtenText)\(suffix)")
         }
     }
 
@@ -190,6 +515,19 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
 
 package enum Installer {
     static var fm: FileManager { FileManager.default }
+    static func chunkRanges(total: Int64, streams: Int) -> [(Int64, Int64)] {
+        guard total > 0, streams > 0 else { return [] }
+        let count = min(Int64(streams), total)
+        let chunk = (total + count - 1) / count
+        var out = [(Int64, Int64)]()
+        var start: Int64 = 0
+        while start < total {
+            let end = min(total - 1, start + chunk - 1)
+            out.append((start, end))
+            start = end + 1
+        }
+        return out
+    }
     package static func findExecutable(_ name: String) -> String? {
         for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
             let path = dir + "/" + name

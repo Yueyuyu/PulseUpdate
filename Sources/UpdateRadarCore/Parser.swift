@@ -133,8 +133,12 @@ enum Parser {
             return r
         case "store":
             guard
-                let item = (json["results"] as? [Map])?.first(where: {
-                    $0["bundleId"] as? String == app.bundle && $0["kind"] as? String == "mac-software"
+                let item = (json["results"] as? [Map])?.first(where: { entry in
+                    guard entry["bundleId"] as? String == app.bundle else { return false }
+                    let kind = entry["kind"] as? String
+                    if kind == "mac-software" { return true }
+                    let devices = entry["supportedDevices"] as? [String] ?? []
+                    return kind == "software" && devices.contains { $0.hasPrefix("MacDesktop") }
                 })
             else { throw Problem("No result in this region") }
             var r = try release(item["version"] as? String)

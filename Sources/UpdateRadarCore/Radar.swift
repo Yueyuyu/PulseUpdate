@@ -1,21 +1,37 @@
 import Foundation
 
 package enum Radar {
-    static let parserRevision = 4
+    static let parserRevision = 5
 
     static func hydrateFromHTTPCache(
         _ finding: Finding, _ settings: Settings, _ db: Store, _ extra: Recipe?
     ) -> Finding {
-        guard finding.release != nil else { return finding }
         let p = settings.policy(finding.id)
         let (_, probes) = Catalog.probes(finding.app, settings, extra: extra)
+        let activeHosts = Set(probes.compactMap { URL(string: $0.url)?.host })
+        var base = finding
+        if !activeHosts.isEmpty && base.sources.contains(where: { !activeHosts.contains($0.host) }) {
+            base.sources.removeAll { !activeHosts.contains($0.host) }
+        }
         let scope = appVersion + "|" + settings.region + "|" + String(p.prerelease)
         for probe in probes {
             guard let cache = try? db.get(Client.key(probe, scope), Cache.self),
                 let body = cache.body,
-                let parsed = try? Parser.read(body, probe: probe, app: finding.app, policy: p)
+                let parsed = try? Parser.read(body, probe: probe, app: base.app, policy: p)
             else { continue }
-            var updated = finding
+            var updated = base
+            if updated.release == nil {
+                updated.release = parsed
+                updated.status = classify(updated.app, parsed, policy: p, source: probe.kind)
+                if probe.kind == "store", let u = URL(string: parsed.url), HTTP.permitted(u) {
+                    updated.page = parsed.url
+                }
+                let host = URL(string: probe.url)?.host ?? "?"
+                updated.sources = [
+                    Evidence(origin: probe.kind, host: host, code: "200", version: parsed.version, lastOK: cache.ok)
+                ]
+                return updated
+            }
             if updated.release?.version == parsed.version || updated.release?.key == parsed.key {
                 var merged = updated.release ?? parsed
                 if merged.url.isEmpty && !parsed.url.isEmpty { merged.url = parsed.url }
@@ -26,7 +42,7 @@ package enum Radar {
                 return updated
             }
         }
-        return finding
+        return base
     }
 
     static func classify(_ app: App, _ r: Release, policy: Policy, source: String) -> Status {
@@ -163,8 +179,9 @@ package enum Radar {
                 let (_, probes) = Catalog.probes(a, settings, extra: ext[a.bundle])
                 let scope = appVersion + "|" + settings.region + "|" + String(policy.prerelease)
                 feedChanged =
-                    !probes.isEmpty
-                    && probes.allSatisfy { (try? db.get(Client.key($0, scope), Cache.self)) == nil }
+                    cached?.status == .failed
+                    || (!probes.isEmpty
+                        && probes.allSatisfy { (try? db.get(Client.key($0, scope), Cache.self)) == nil })
             }
             if !online && (missingDirectURL || feedChanged) {
                 pendingOnlineMigration = true

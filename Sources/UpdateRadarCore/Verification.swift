@@ -11,11 +11,22 @@ enum Verification {
         task.arguments = arguments
         task.standardInput = FileHandle.nullDevice
         task.standardOutput = FileHandle.nullDevice
-        task.standardError = FileHandle.nullDevice
+        let errPipe = Pipe()
+        task.standardError = errPipe
+        let errBuf = LockedBuffer(limit: 4096)
+        errPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if !chunk.isEmpty { errBuf.append(chunk) }
+        }
         try task.run()
         task.waitUntilExit()
+        errPipe.fileHandleForReading.readabilityHandler = nil
+        let tail = errPipe.fileHandleForReading.readDataToEndOfFile()
+        if !tail.isEmpty { errBuf.append(tail) }
         guard task.terminationStatus == 0 else {
-            throw Problem(URL(fileURLWithPath: command).lastPathComponent + " rejected the operation")
+            let tool = URL(fileURLWithPath: command).lastPathComponent
+            let detail = errBuf.firstLine()
+            throw Problem(detail.isEmpty ? "\(tool) rejected the operation" : "\(tool) rejected: \(detail)")
         }
     }
     static func hash(_ data: Data, _ r: Release, _ key: String) throws {
@@ -117,7 +128,10 @@ enum Verification {
         if image {
             try run(
                 "/usr/bin/hdiutil",
-                ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", folder.path, archive.path])
+                [
+                    "attach", "-readonly", "-nobrowse", "-noautoopen", "-noverify", "-mountpoint", folder.path,
+                    archive.path,
+                ])
         } else {
             try zipBudget(Data(contentsOf: archive, options: .mappedIfSafe))
             try run(
@@ -131,7 +145,11 @@ enum Verification {
             try candidate.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true
         else { throw Problem("Expected exactly one application") }
         try inspectTree(candidate)
-        try manager.copyItem(at: candidate, to: destination)
+        if image {
+            try run("/usr/bin/ditto", [candidate.path, destination.path])
+        } else {
+            try manager.moveItem(at: candidate, to: destination)
+        }
     }
     static func identity(_ a: App, _ b: App) throws {
         guard !a.team.isEmpty, a.team == b.team, a.bundle == b.bundle,
@@ -155,5 +173,31 @@ enum Verification {
             ["--verify", "--strict", "--test-requirement", "=anchor apple generic and notarized", destination.path])
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", destination.path])
         try run("/usr/bin/syspolicy_check", ["distribution", destination.path])
+    }
+}
+
+private final class LockedBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let limit: Int
+    private var data = Data()
+    init(limit: Int) { self.limit = limit }
+    func append(_ chunk: Data) {
+        lock.lock()
+        if data.count < limit {
+            data.append(chunk.prefix(limit - data.count))
+        }
+        lock.unlock()
+    }
+    func firstLine() -> String {
+        lock.lock()
+        let raw = data
+        lock.unlock()
+        guard let text = String(data: raw, encoding: .utf8) else { return "" }
+        return
+            text
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+            .map { String($0.prefix(140)) } ?? ""
     }
 }

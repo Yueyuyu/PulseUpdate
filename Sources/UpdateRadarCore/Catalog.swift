@@ -170,11 +170,6 @@ package enum Catalog {
         }
         if a.bundle == codex && !p.early { return (r?.page ?? "", []) }
         var probes = [Probe]()
-        if a.feed == "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/"
-            && a.bundle == "com.google.antigravity"
-        {
-            probes.append(Probe("electron", a.feed + "latest-mac.yml"))
-        }
         if let r, r.kind != "manual" { probes.append(Probe(r.kind, r.source, r.field ?? "")) }
         if let extra { probes.append(Probe(extra.kind, extra.source, extra.field ?? "")) }
         if p.early && r == nil && extra == nil {
