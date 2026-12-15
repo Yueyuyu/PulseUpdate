@@ -1,0 +1,27 @@
+name: Public metadata
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 3 * * *'
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build --product pulseupdate
+      - name: Inspect public release metadata
+        run: |
+          "$(swift build --show-bin-path)/pulseupdate" verify-recipes --json --data-dir "$RUNNER_TEMP/pulse-health" > "$RUNNER_TEMP/health.json"
+          python3 - "$RUNNER_TEMP/health.json" <<'PY'
+          import json,sys
+          failed=[]
+          for f in json.load(open(sys.argv[1])):
+              name=f["app"]["name"]
+              print(name, f["status"], f.get("release",{}).get("version","—"))
+              if f["status"] in ["failed","conflict"]: failed.append(name)
+              for evidence in f["sources"]:
+                  if evidence["detail"]: print("::warning::",name,evidence["host"],evidence["detail"])
+          if failed: raise SystemExit(", ".join(failed))
+          PY
