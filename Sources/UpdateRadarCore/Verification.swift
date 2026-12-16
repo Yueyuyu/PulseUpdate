@@ -32,18 +32,56 @@ enum Verification {
         if !tail.isEmpty { buf.append(tail) }
         return (task.terminationStatus, buf.text())
     }
+    static func isFinderDetritusError(_ output: String) -> Bool {
+        output.contains("resource fork, Finder information, or similar detritus not allowed")
+    }
+    private static func formatToolError(_ command: String, _ output: String) -> Problem {
+        let tool = URL(fileURLWithPath: command).lastPathComponent
+        let detail =
+            output
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+            .map { String($0.prefix(140)) } ?? ""
+        return Problem(detail.isEmpty ? "\(tool) rejected the operation" : "\(tool) rejected: \(detail)")
+    }
     static func run(_ command: String, _ arguments: [String]) throws {
         let (status, output) = try execute(command, arguments, mergeOutput: false)
-        guard status == 0 else {
-            let tool = URL(fileURLWithPath: command).lastPathComponent
-            let detail =
-                output
-                .split(whereSeparator: \.isNewline)
-                .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first { !$0.isEmpty }
-                .map { String($0.prefix(140)) } ?? ""
-            throw Problem(detail.isEmpty ? "\(tool) rejected the operation" : "\(tool) rejected: \(detail)")
+        guard status == 0 else { throw formatToolError(command, output) }
+    }
+    static func stripFinderDetritus(_ root: URL) {
+        let targets = ["com.apple.FinderInfo", "com.apple.ResourceFork"]
+        func clean(_ path: String) {
+            for attr in targets {
+                guard getxattr(path, attr, nil, 0, 0, XATTR_NOFOLLOW) >= 0 else { continue }
+                if removexattr(path, attr, XATTR_NOFOLLOW) != 0 && errno == EACCES {
+                    var st = stat()
+                    if lstat(path, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK {
+                        let orig = st.st_mode & 0o7777
+                        if chmod(path, orig | S_IWUSR) == 0 {
+                            _ = removexattr(path, attr, XATTR_NOFOLLOW)
+                            _ = chmod(path, orig)
+                        }
+                    }
+                }
+            }
         }
+        clean(root.path)
+        if let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) {
+            for case let u as URL in items {
+                clean(u.path)
+            }
+        }
+    }
+    static func verifyCodeSignature(_ url: URL, allowFinderDetritus: Bool) throws {
+        let (strictStatus, strictOutput) = try execute(
+            "/usr/bin/codesign", ["--verify", "--deep", "--strict", url.path], mergeOutput: false)
+        if strictStatus == 0 { return }
+        if allowFinderDetritus && isFinderDetritusError(strictOutput) {
+            try run("/usr/bin/codesign", ["--verify", "--deep", url.path])
+            return
+        }
+        throw formatToolError("/usr/bin/codesign", strictOutput)
     }
     static func syspolicyIssues(from output: String) -> [String] {
         let separator = "---------------------------------------------------------------"
@@ -185,13 +223,14 @@ enum Verification {
         } else {
             try manager.moveItem(at: candidate, to: destination)
         }
+        stripFinderDetritus(destination)
     }
     static func identity(_ a: App, _ b: App) throws {
         guard !a.team.isEmpty, a.team == b.team, a.bundle == b.bundle,
             !a.identity.isEmpty, !b.identity.isEmpty, a.arch.contains(Host.arch), b.arch.contains(Host.arch)
         else { throw Problem("Signing identity or CPU mismatch") }
     }
-    static func verify(_ origin: URL, _ destination: URL) throws {
+    static func verify(_ origin: URL, _ destination: URL, allowDestinationDetritus: Bool = false) throws {
         var old: SecStaticCode?
         var new: SecStaticCode?
         var requirement: SecRequirement?
@@ -200,12 +239,24 @@ enum Verification {
             SecCodeCopyDesignatedRequirement(old, [], &requirement) == 0, let requirement,
             SecStaticCodeCheckValidity(new, [], requirement) == 0
         else { throw Problem("Designated requirement mismatch") }
-        for url in [origin, destination] {
-            try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", url.path])
-        }
-        try run(
+        try verifyCodeSignature(origin, allowFinderDetritus: true)
+        try verifyCodeSignature(destination, allowFinderDetritus: allowDestinationDetritus)
+        let (notaryStatus, notaryOutput) = try execute(
             "/usr/bin/codesign",
-            ["--verify", "--strict", "--test-requirement", "=anchor apple generic and notarized", destination.path])
+            [
+                "--verify", "--strict", "--test-requirement", "=anchor apple generic and notarized",
+                destination.path,
+            ],
+            mergeOutput: false)
+        if notaryStatus != 0 {
+            if allowDestinationDetritus && isFinderDetritusError(notaryOutput) {
+                try run(
+                    "/usr/bin/codesign",
+                    ["--verify", "--test-requirement", "=anchor apple generic and notarized", destination.path])
+            } else {
+                throw formatToolError("/usr/bin/codesign", notaryOutput)
+            }
+        }
         try run("/usr/sbin/spctl", ["--assess", "--type", "execute", destination.path])
         let (policyStatus, policyOutput) = try execute(
             "/usr/bin/syspolicy_check", ["distribution", destination.path], mergeOutput: true)

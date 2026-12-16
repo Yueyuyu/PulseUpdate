@@ -812,7 +812,7 @@ package enum Installer {
         try Verification.inspectTree(staged)
         progress(0.54)
         status("正在核验 Apple 签名与公证…")
-        try Verification.verify(target, staged)
+        try Verification.verify(target, staged, allowDestinationDetritus: restore)
         try stopped(targetApp)
         try Task.checkCancellation()
         progress(0.74)
@@ -828,7 +828,7 @@ package enum Installer {
             guard Scanner.inspect(target)?.identity == incoming.identity,
                 Scanner.inspect(staged)?.identity == targetApp.identity
             else { throw Problem("Post-install identity mismatch") }
-            try Verification.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", target.path])
+            try Verification.verifyCodeSignature(target, allowFinderDetritus: restore)
         }
         progress(0.96)
         status("正在写入版本历史与备份记录…")

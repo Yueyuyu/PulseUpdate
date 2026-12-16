@@ -7,7 +7,7 @@
 | 项目 | 证据 | 结果 |
 |---|---|---|
 | 格式与静态检查 | `xcrun swift-format lint --recursive --strict Package.swift Sources Tests` | 通过 |
-| Swift 测试 | `./scripts/test.sh` | 21 组通过。涵盖版本、通道（含 Codex 默认探针）、条件缓存隔离、官方直链解析与旧缓存水合、Chrome GA 稳定版过滤、Universal Purchase 商店解析、并发分片算法、`syspolicy_check` DMG 公证解析、Homebrew Cask JSON 解析、独立渠道暂存包版本精确匹配与扫描分阶段进度回调、签名规则、设置迁移（含 `ignoreAppStore` 向后兼容解码与星标优先豁免）与脱敏、事务、交换恢复、压缩包路径和签名篡改 |
+| Swift 测试 | `./scripts/test.sh` | 22 组通过。涵盖版本、通道（含 Codex 默认探针）、条件缓存隔离、官方直链解析与旧缓存水合、Chrome GA 稳定版过滤、Universal Purchase 商店解析、并发分片算法、`syspolicy_check` DMG 公证解析、`com.apple.FinderInfo` 扩展属性清理/深度签名回退与篡改拒绝、Homebrew Cask JSON 解析、独立渠道暂存包版本精确匹配与扫描分阶段进度回调、签名规则、设置迁移（含 `ignoreAppStore` 向后兼容解码与星标优先豁免）与脱敏、事务、交换恢复、压缩包路径和签名篡改 |
 | CLI | `./scripts/self_test.sh --online` | 扫描、单独订阅、导出与导入、历史、巡检、实时检查、watch 单次运行、Notion 升级预演通过 |
 | 窗口 | 真实后台窗口 1080×740（三栏）和 840×620（单栏） | 生成并目视复核浅色、深色、中英文页面（30 组常规、定制弹窗与实时进度状态截图 + 自检元数据校验），覆盖自定义本地安装确认弹窗（浅/深色）、恢复旧包确认、删除备份确认、需要处理提示弹窗，以及检查更新/安装替换实时进度横幅与行内高对比度加载环 |
 | 真实操作 | 独立隔离 `--background-test` 窗口 + 后台辅助功能点击 | 后台无抢焦点实测「点击『检查更新』→ 立即展示顶部实时进度横幅（含当前核对应用与计数如 `8 / 41`、`11 / 41`）及页头『停止检查』→ 点击『停止检查』即时恢复并弹出『已停止检查』提示」全闭环通过 |

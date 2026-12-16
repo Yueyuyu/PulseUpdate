@@ -316,3 +316,42 @@ private func fixture(_ u: URL, _ version: String) throws {
     #expect(recorded.first == .scanning)
     #expect(recorded.last == .finalizing)
 }
+
+@Test func finderDetritusVerificationAndTamperRejection() throws {
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let app = h.file("DetritusFixture.app")
+    try fixture(app, "1.0")
+
+    // Tag bundle root and Contents directory with harmless com.apple.FinderInfo (like Finder / HFS+ DMG installs)
+    var finderInfo = [UInt8](repeating: 0, count: 32)
+    finderInfo[10] = 0xFF
+    finderInfo[11] = 0xFF
+    for path in [app.path, app.appendingPathComponent("Contents").path] {
+        let rc = finderInfo.withUnsafeBytes { raw in
+            setxattr(path, "com.apple.FinderInfo", raw.baseAddress, raw.count, 0, XATTR_NOFOLLOW)
+        }
+        #expect(rc == 0)
+    }
+
+    // Strict verification without fallback rejects FinderInfo detritus
+    #expect(throws: Problem.self) {
+        try Verification.verifyCodeSignature(app, allowFinderDetritus: false)
+    }
+
+    // Fallback for already-installed origin passes deep cryptographic verification
+    try Verification.verifyCodeSignature(app, allowFinderDetritus: true)
+
+    // Stripping FinderInfo on staged bundle makes strict verification pass without touching signature
+    Verification.stripFinderDetritus(app)
+    try Verification.verifyCodeSignature(app, allowFinderDetritus: false)
+
+    // Re-tagging FinderInfo AND tampering with Info.plist must still be rejected even with fallback enabled
+    _ = finderInfo.withUnsafeBytes { raw in
+        setxattr(app.path, "com.apple.FinderInfo", raw.baseAddress, raw.count, 0, XATTR_NOFOLLOW)
+    }
+    try Data("tampered".utf8).write(to: app.appendingPathComponent("Contents/Info.plist"))
+    #expect(throws: Problem.self) {
+        try Verification.verifyCodeSignature(app, allowFinderDetritus: true)
+    }
+}
