@@ -32,6 +32,11 @@ enum Page: String, CaseIterable {
     @Published var tab = 0
     @Published var inspectorTab = 0
     @Published var busy = false
+    @Published var scanOnline = false
+    @Published var scanStatus = ""
+    @Published var scanCompleted = 0
+    @Published var scanTotal = 0
+    @Published var checkingAppId: String?
     @Published var toast = ""
     @Published var toastActionTitle = ""
     private var toastAction: (() -> Void)?
@@ -53,8 +58,19 @@ enum Page: String, CaseIterable {
     @Published var outcomes = [String: String]()
     @Published var paused = Set<String>()
     @Published var installing = false
+    @Published var installingId: String?
+    @Published var installingBackupId: String?
+    @Published var installingName = ""
+    @Published var installingStatus = ""
+    @Published var installingProgress = 0.0
+    @Published var installingRestore = false
+    @Published var quittingAppId: String?
+    @Published var quittingAppName = ""
+    @Published var launchingBackupId: String?
+    @Published var deletingBackups = false
     @Published var pendingInstall: Backup?
     @Published var pendingRestore: Backup?
+    @Published var pendingDeleteBackups: [Backup]?
     var autoPromptIds = Set<String>()
     var download: Task<Void, Never>?
     var rulesChecked: Date?
@@ -117,11 +133,19 @@ enum Page: String, CaseIterable {
         updates.filter { $0.upgradeMethod.isLocalInstall && stagedBackup(for: $0) == nil }.count
     }
     func stagedBackup(for f: Finding) -> Backup? {
-        vault.first {
-            $0.state == "staged" && $0.app.path == f.id
-                && (f.release == nil || $0.replacement.version == f.release?.version
-                    || $0.replacement.version.compared(to: f.app.version) == .orderedDescending)
-        }
+        vault.first { $0.matchesStaged(f) }
+    }
+    var hasLiveActivity: Bool {
+        busy || installing || quittingAppId != nil || active != nil
+    }
+    var hasModalOverlay: Bool {
+        step > 0 || pendingInstall != nil || pendingRestore != nil || pendingDeleteBackups != nil || !alert.isEmpty
+    }
+    var scanProgressFraction: Double? {
+        scanTotal > 0 ? min(1, Double(scanCompleted) / Double(scanTotal)) : nil
+    }
+    var activeAppName: String {
+        active.flatMap { id in apps.first { $0.id == id }?.app.name } ?? ""
     }
     var current: Finding? { apps.first { $0.id == selected } }
     var shown: [Finding] {
@@ -396,12 +420,38 @@ enum Page: String, CaseIterable {
         message(t("已为 \(f.app.name) 启用公开源检测", "Enabled public feed check for \(f.app.name)"))
         refresh(online: true, only: f.id)
     }
-    func refresh(online: Bool, due: Bool = false, only: String? = nil) {
-        guard !busy else { return }
+    func refresh(online: Bool, due: Bool = false, only: String? = nil, notifyOffline: Bool = false) {
+        guard !busy else {
+            if !due {
+                message(t("正在检查更新，请稍候…", "Already checking for updates…"))
+            }
+            return
+        }
         busy = true
+        scanOnline = online
+        checkingAppId = only
+        scanCompleted = 0
+        scanTotal = 0
+        let targetName = only.flatMap { id in apps.first { $0.id == id }?.app.name } ?? ""
+        if !targetName.isEmpty {
+            scanStatus =
+                online
+                ? t("正在检查 \(targetName)…", "Checking \(targetName)…")
+                : t("正在刷新 \(targetName)…", "Refreshing \(targetName)…")
+        } else {
+            scanStatus =
+                online
+                ? t("正在扫描本机应用并准备核对官方来源…", "Scanning local apps to check official sources…")
+                : t("正在扫描本机应用与工具…", "Scanning local apps & tools…")
+        }
         scanTask = Task {
             defer {
                 busy = false
+                scanOnline = false
+                checkingAppId = nil
+                scanStatus = ""
+                scanCompleted = 0
+                scanTotal = 0
                 ready = true
                 changed?()
             }
@@ -424,11 +474,28 @@ enum Page: String, CaseIterable {
                     && Date().timeIntervalSince(rulesChecked ?? .distantPast) > 86400
                 {
                     rulesChecked = Date()
+                    scanStatus = t("正在同步签名扩展规则…", "Syncing signed rule extensions…")
                     do { try await Rules.sync(home, config) } catch {
                         message(t("扩展规则同步失败，保留可信版本", "Rule sync failed. Keeping trusted rules."))
                     }
                 }
-                let rows = try await Radar.run(home: home, online: online, due: due, only: only)
+                let rows = try await Radar.run(home: home, online: online, due: due, only: only) { [self] update in
+                    Task { @MainActor in
+                        guard self.busy else { return }
+                        self.scanCompleted = update.completed
+                        self.scanTotal = update.total
+                        switch update.phase {
+                        case .scanning:
+                            self.scanStatus = self.t("正在扫描本机应用与工具…", "Scanning local apps & tools…")
+                        case .checking:
+                            let name =
+                                update.currentApp.isEmpty ? self.t("官方来源", "official sources") : update.currentApp
+                            self.scanStatus = self.t("正在核对 \(name)…", "Checking \(name)…")
+                        case .finalizing:
+                            self.scanStatus = self.t("正在整理检查结果…", "Finalizing results…")
+                        }
+                    }
+                }
                 if only == nil {
                     apps = rows
                 } else {
@@ -438,13 +505,33 @@ enum Page: String, CaseIterable {
                 if active == nil && !installing { vault = try await Installer.backups(home) }
                 lastCheck = apps.compactMap(\.checked).max()
                 if !config.onboarded && !ready && !testing { step = 1 }
-                if online && !due { message(t("检查完成", "Check complete")) }
+                if online && !due {
+                    if let only, let matched = apps.first(where: { $0.id == only }) {
+                        message(
+                            t(
+                                "\(matched.app.name) 检查完成 · \(status(matched))",
+                                "\(matched.app.name) · \(status(matched))"))
+                    } else {
+                        let count = updates.count
+                        message(
+                            count > 0
+                                ? t("检查完成 · 发现 \(count) 项可更新", "Check complete · \(count) updates available")
+                                : t("检查完成 · 所有应用均为最新", "Check complete · Up to date")
+                        )
+                    }
+                } else if !online && notifyOffline {
+                    message(t("本机扫描完成 · 已识别 \(apps.count) 个应用", "Local scan complete · \(apps.count) apps found"))
+                }
                 if online { await notify(rows) }
                 let remaining = apps.filter { icons[$0.id] == nil && $0.app.path.hasSuffix(".app") }
                 let data = await Task.detached { Self.icons(remaining) }.value
                 icons.merge(data.compactMapValues { NSImage(data: $0) }) { _, new in new }
-            } catch is CancellationError { message(t("已停止", "Stopped")) } catch { fail(error) }
+            } catch is CancellationError { message(t("已停止检查", "Check stopped")) } catch { fail(error) }
         }
+    }
+    func refreshAfterLocalMutation() async {
+        if busy { await scanTask?.value }
+        refresh(online: false)
     }
     nonisolated static func icons(_ rows: [Finding]) -> [String: Data] {
         var result = [String: Data]()

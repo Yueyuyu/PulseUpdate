@@ -6,6 +6,8 @@ import UpdateRadarCore
 struct Preferences: View {
     @EnvironmentObject var m: Desk
     @LocalState private var portDraft = ""
+    @LocalState private var syncingRules = false
+    @LocalState private var clearingCache = false
 
     var body: some View {
         let c = m.ink
@@ -113,15 +115,17 @@ struct Preferences: View {
                     subtitle: m.t("只读更新本机应用清单与签名信息，不联网", "Refresh local metadata without network access"),
                     divider: false
                 ) {
+                    let scanning = m.busy && !m.scanOnline
                     PulseButton(
                         ink: c,
-                        title: m.t("重新扫描", "Rescan"),
+                        title: scanning ? m.t("扫描中…", "Scanning…") : m.t("重新扫描", "Rescan"),
                         icon: "arrow.triangle.2.circlepath",
                         kind: .secondary,
                         size: .small,
-                        disabled: m.busy
+                        disabled: m.busy && !scanning,
+                        loading: scanning
                     ) {
-                        m.refresh(online: false)
+                        m.refresh(online: false, notifyOffline: true)
                     }
                 }
             }
@@ -380,15 +384,18 @@ struct Preferences: View {
                             Spacer()
                             PulseButton(
                                 ink: c,
-                                title: m.t("验证签名并同步", "Verify & sync"),
+                                title: syncingRules ? m.t("同步中…", "Syncing…") : m.t("验证签名并同步", "Verify & sync"),
                                 icon: "checkmark.seal",
                                 kind: .subtle,
-                                size: .small
+                                size: .small,
+                                loading: syncingRules
                             ) {
+                                syncingRules = true
                                 Task {
+                                    defer { syncingRules = false }
                                     do {
                                         try await Rules.sync(m.home, m.config)
-                                        m.message(m.t("已同步", "Synced"))
+                                        m.message(m.t("扩展规则已同步", "Rules synced"))
                                     } catch { m.fail(error) }
                                 }
                             }
@@ -493,13 +500,16 @@ struct Preferences: View {
                     Spacer()
                     PulseButton(
                         ink: c,
-                        title: m.t("清理检查缓存", "Clear cache"),
+                        title: clearingCache ? m.t("清理中…", "Clearing…") : m.t("清理检查缓存", "Clear cache"),
                         icon: "trash",
                         kind: .danger,
-                        disabled: m.busy
+                        disabled: m.busy,
+                        loading: clearingCache
                     ) {
+                        clearingCache = true
                         let home = m.home
                         Task {
+                            defer { clearingCache = false }
                             do {
                                 try await Task.detached { try Store(home).clearCache() }.value
                                 m.message(m.t("已清理检查缓存", "Cache cleared"))

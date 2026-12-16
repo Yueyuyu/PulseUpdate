@@ -5,6 +5,14 @@ import UpdateRadarCore
 extension Desk {
     func startUpgrade(_ f: Finding, autoPrompt: Bool = true) {
         guard !testing else { return }
+        if installing {
+            message(t("正在安装「\(installingName)」，请稍候…", "Installing \(installingName)…"))
+            return
+        }
+        if quittingAppId != nil {
+            message(t("正在等待「\(quittingAppName)」退出…", "Waiting for \(quittingAppName) to quit…"))
+            return
+        }
         if let staged = stagedBackup(for: f) {
             requestInstall(staged)
             return
@@ -15,15 +23,31 @@ extension Desk {
         case .manual:
             inspect(f.id)
         default:
+            let wasBusy = active != nil && active != f.id
             if autoPrompt && f.upgradeMethod.isPackageDownload {
                 autoPromptIds.insert(f.id)
             }
             enqueue([f])
+            if wasBusy {
+                message(t("已将「\(f.app.name)」加入更新队列", "Queued \(f.app.name) for update"))
+            }
         }
     }
 
     func upgradeAllLocal() {
         guard !testing else { return }
+        if installing {
+            message(t("正在安装「\(installingName)」，请稍候…", "Installing \(installingName)…"))
+            return
+        }
+        if quittingAppId != nil {
+            message(t("正在等待「\(quittingAppName)」退出…", "Waiting for \(quittingAppName) to quit…"))
+            return
+        }
+        if active != nil {
+            message(t("更新任务正在进行中…", "Updates are already in progress…"))
+            return
+        }
         let targets = updates.filter { $0.upgradeMethod.isLocalInstall && stagedBackup(for: $0) == nil }
         guard !targets.isEmpty else {
             if let firstStaged = updates.compactMap({ stagedBackup(for: $0) }).first {
@@ -32,16 +56,37 @@ extension Desk {
             return
         }
         enqueue(targets)
+        if targets.count > 1 {
+            message(t("已开始依次更新 \(targets.count) 个应用", "Started updating \(targets.count) apps"))
+        }
     }
 
     func requestInstall(_ b: Backup) {
-        guard !testing, !installing, active == nil else { return }
+        guard !testing else { return }
+        if installing {
+            message(t("正在安装「\(installingName)」，请稍候…", "Installing \(installingName)…"))
+            return
+        }
+        if quittingAppId != nil {
+            message(t("正在等待「\(quittingAppName)」退出…", "Waiting for \(quittingAppName) to quit…"))
+            return
+        }
+        if active != nil {
+            message(t("请等待当前更新任务完成后再安装", "Wait for the current update to finish before installing"))
+            return
+        }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
             .filter { $0.bundleURL?.path == b.app.path }
         if running.isEmpty {
             pendingInstall = b
         } else {
+            quittingAppId = b.app.path
+            quittingAppName = b.app.name
             Task {
+                defer {
+                    quittingAppId = nil
+                    quittingAppName = ""
+                }
                 for app in running { _ = app.terminate() }
                 for _ in 0..<20 {
                     try? await Task.sleep(for: .milliseconds(200))
@@ -52,7 +97,10 @@ extension Desk {
                         return
                     }
                 }
-                message(t("请先手动退出 \(b.app.name)，再点击立即安装", "Quit \(b.app.name) first, then click Install"))
+                message(
+                    t(
+                        "「\(b.app.name)」未能自动退出，请手动关闭后再点击立即安装",
+                        "Quit \(b.app.name) manually, then click Install"))
             }
         }
     }
@@ -117,6 +165,13 @@ extension Desk {
                                 t("\(f.app.name) 已核验就绪，请点击「退出并安装」", "\(f.app.name) verified. Click Quit & Install.")
                             )
                         }
+                    } else {
+                        message(
+                            t(
+                                "\(f.app.name) 已核验就绪，可点击「立即安装」",
+                                "\(f.app.name) verified and ready to install"
+                            )
+                        )
                     }
                 } else {
                     try await Installer.upgradePackageManager(f, home) { [self] line in
@@ -125,7 +180,7 @@ extension Desk {
                         }
                     }
                     outcomes[f.id] = nil
-                    refresh(online: false)
+                    await refreshAfterLocalMutation()
                     message(
                         t(
                             "\(f.app.name) 已本地更新完成",
@@ -135,11 +190,14 @@ extension Desk {
                 }
             } catch {
                 autoPromptIds.remove(f.id)
-                outcomes[f.id] =
-                    Task.isCancelled
-                    ? (paused.contains(f.id)
-                        ? t("已暂停，继续时重新下载", "Paused. Resume restarts download.") : t("已取消", "Cancelled"))
-                    : error.localizedDescription
+                if Task.isCancelled {
+                    outcomes[f.id] =
+                        paused.contains(f.id)
+                        ? t("已暂停，继续时重新下载", "Paused. Resume restarts download.") : t("已取消", "Cancelled")
+                } else {
+                    outcomes[f.id] = error.localizedDescription
+                    message(t("\(f.app.name) 更新失败：\(error.localizedDescription)", "\(f.app.name) update failed"))
+                }
             }
         }
     }
@@ -154,21 +212,52 @@ extension Desk {
     func confirm(_ b: Backup, _ release: Finding? = nil, restore: Bool = false) {
         guard !testing, !installing, active == nil else { return }
         installing = true
+        installingId = b.app.path
+        installingBackupId = b.id
+        installingName = b.app.name
+        installingRestore = restore
+        installingProgress = 0.04
+        installingStatus =
+            restore
+            ? t("正在准备恢复旧版应用包…", "Preparing to restore previous bundle…")
+            : t("正在校验应用包并准备安装…", "Verifying bundle and preparing installation…")
         Task {
             defer {
                 installing = false
+                installingId = nil
+                installingBackupId = nil
+                installingName = ""
+                installingStatus = ""
+                installingProgress = 0
+                installingRestore = false
                 advance()
             }
             await save?.value
             do {
-                try await Installer.apply(b.id, home, release: release, restore: restore)
+                try await Installer.apply(
+                    b.id, home, release: release, restore: restore,
+                    progress: { [self] value in
+                        Task { @MainActor in
+                            guard self.installingBackupId == b.id else { return }
+                            self.installingProgress = value
+                        }
+                    },
+                    status: { [self] line in
+                        Task { @MainActor in
+                            guard self.installingBackupId == b.id else { return }
+                            self.installingStatus = line
+                        }
+                    }
+                )
                 outcomes[b.app.path] = nil
                 vault = try await Installer.backups(home)
-                refresh(online: false)
+                await refreshAfterLocalMutation()
                 message(
                     restore
-                        ? t("已恢复旧版应用包", "Previous app bundle restored")
-                        : t("已安装新版，旧包已保留在「备份与恢复」", "Installed. Previous version kept in Backups.")
+                        ? t("已恢复「\(b.app.name)」旧版应用包", "Restored previous \(b.app.name) bundle")
+                        : t(
+                            "「\(b.app.name)」已安装新版，旧包保留在「备份与恢复」",
+                            "Installed \(b.app.name). Previous copy kept in Backups.")
                 )
             } catch {
                 fail(error)
@@ -177,11 +266,32 @@ extension Desk {
         }
     }
 
+    func deleteBackups(_ backups: [Backup]) {
+        guard !testing, !deletingBackups, !backups.isEmpty else { return }
+        let ids = Set(backups.map(\.id))
+        deletingBackups = true
+        Task {
+            defer { deletingBackups = false }
+            do {
+                try await Installer.clean(home, ids: ids)
+                vault = try await Installer.backups(home)
+                message(
+                    backups.count == 1
+                        ? t("已清理「\(backups[0].app.name)」本地备份", "Removed backup for \(backups[0].app.name)")
+                        : t("已清理 \(backups.count) 项本地备份", "Removed \(backups.count) local backups")
+                )
+            } catch { fail(error) }
+        }
+    }
+
     func launch(_ b: Backup) {
-        guard !testing else { return }
+        guard !testing, launchingBackupId == nil else { return }
+        launchingBackupId = b.id
+        message(t("正在后台启动 \(b.app.name) 并验证运行状态…", "Launching \(b.app.name) in background to verify…"))
         let config = NSWorkspace.OpenConfiguration()
         config.activates = false
         Task {
+            defer { launchingBackupId = nil }
             do {
                 let instance = try await NSWorkspace.shared.openApplication(
                     at: URL(fileURLWithPath: b.app.path), configuration: config)
@@ -203,8 +313,6 @@ extension Desk {
 
 struct TaskList: View {
     @EnvironmentObject var m: Desk
-    @LocalState private var cleanup = Set<String>()
-    @LocalState private var confirmDelete = false
 
     private var stagedVault: [Backup] { m.vault.filter { $0.state == "staged" } }
     private var historyVault: [Backup] { m.vault.filter { $0.state != "staged" } }
@@ -270,13 +378,14 @@ struct TaskList: View {
                         if !expired.isEmpty {
                             PulseButton(
                                 ink: c,
-                                title: m.t("清理过期备份", "Clean expired"),
+                                title: m.deletingBackups
+                                    ? m.t("清理中…", "Cleaning…") : m.t("清理过期备份", "Clean expired"),
                                 icon: "trash",
                                 kind: .danger,
-                                size: .small
+                                size: .small,
+                                loading: m.deletingBackups
                             ) {
-                                cleanup = expired
-                                confirmDelete = true
+                                m.pendingDeleteBackups = m.vault.filter { expired.contains($0.id) }
                             }
                         }
                     }
@@ -299,19 +408,6 @@ struct TaskList: View {
                     m.go(.overview)
                 }
             }
-        }
-        .alert(
-            m.t("确认删除备份", "Delete backups"),
-            isPresented: $confirmDelete
-        ) {
-            Button(m.t("取消", "Cancel"), role: .cancel) {}
-            Button(m.t("确认删除", "Delete"), role: .destructive) { remove() }
-        } message: {
-            Text(
-                m.t("将永久删除选中的本地应用包备份，无法撤销。", "Permanently remove selected local app bundle backups.") + "\n"
-                    + m.vault.filter { cleanup.contains($0.id) }.map { $0.app.name + " " + $0.app.version }
-                    .joined(separator: "\n")
-            )
         }
     }
 
@@ -377,25 +473,12 @@ struct TaskList: View {
                     m.cancel(f.id, pause: false)
                 }
             }
-            if f.upgradeMethod.isPackageDownload && m.stageProgress > 0 {
-                ProgressView(value: min(1.0, m.stageProgress))
-                    .progressViewStyle(.linear)
-                    .tint(c.accent)
-            } else {
-                ProgressView()
-                    .progressViewStyle(.linear)
-                    .tint(c.accent)
-            }
-        }
-    }
-
-    private func remove() {
-        guard !m.testing else { return }
-        Task {
-            do {
-                try await Installer.clean(m.home, ids: cleanup)
-                m.vault = try await Installer.backups(m.home)
-            } catch { m.fail(error) }
+            ActivityProgressBar(
+                ink: c,
+                value: f.upgradeMethod.isPackageDownload && m.stageProgress > 0 ? m.stageProgress : nil,
+                tint: c.accent,
+                height: 4
+            )
         }
     }
 
@@ -414,6 +497,9 @@ struct TaskList: View {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
             .filter { $0.bundleURL?.path == b.app.path }
         let badge = backupStateBadge(b.state)
+        let isInstallingThis = m.installingBackupId == b.id
+        let isQuittingThis = m.quittingAppId == b.app.path && b.state == "staged"
+        let isLaunchingThis = m.launchingBackupId == b.id
 
         return SurfaceCard(ink: c, padding: 14) {
             HStack(alignment: .center, spacing: 12) {
@@ -425,7 +511,23 @@ struct TaskList: View {
                         Text(b.app.name)
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(c.text)
-                        SemanticPill(text: badge.0, foreground: badge.1, background: badge.2, dot: true)
+                        if isInstallingThis {
+                            SemanticPill(
+                                text: m.installingRestore ? m.t("正在恢复", "Restoring") : m.t("正在安装", "Installing"),
+                                foreground: c.verified,
+                                background: c.verifiedSoft,
+                                dot: true
+                            )
+                        } else if isQuittingThis {
+                            SemanticPill(
+                                text: m.t("正在退出应用", "Quitting app"),
+                                foreground: c.accentText,
+                                background: c.accentSoft,
+                                dot: true
+                            )
+                        } else {
+                            SemanticPill(text: badge.0, foreground: badge.1, background: badge.2, dot: true)
+                        }
                     }
                     HStack(spacing: 8) {
                         Text(b.app.version + " → " + b.replacement.version)
@@ -445,17 +547,53 @@ struct TaskList: View {
                 Spacer()
             }
 
+            if isInstallingThis {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(
+                        ink: c,
+                        value: m.installingProgress > 0 ? m.installingProgress : nil,
+                        tint: c.verifiedSolid,
+                        height: 4
+                    )
+                    HStack {
+                        Text(m.installingStatus)
+                            .lineLimit(1)
+                        Spacer()
+                        if m.installingProgress > 0 {
+                            Text("\(Int(min(100, (m.installingProgress * 100).rounded())))%")
+                                .monospacedDigit()
+                        }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.secondary)
+                }
+            } else if isQuittingThis {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 4)
+                    Text(m.t("正在请求退出 \(b.app.name)，退出后将弹出安装确认…", "Quitting \(b.app.name) before confirmation…"))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.secondary)
+                        .lineLimit(1)
+                }
+            }
+
             Rectangle().fill(c.line).frame(height: 1)
 
             HStack(spacing: 8) {
                 if b.state == "staged" {
                     PulseButton(
                         ink: c,
-                        title: running.isEmpty ? m.t("立即安装", "Install now") : m.t("退出并安装", "Quit & install"),
+                        title: isInstallingThis
+                            ? m.t("安装中…", "Installing…")
+                            : (isQuittingThis
+                                ? m.t("退出中…", "Quitting…")
+                                : (running.isEmpty ? m.t("立即安装", "Install now") : m.t("退出并安装", "Quit & install"))),
                         icon: "checkmark.circle.fill",
                         kind: .ready,
                         size: .small,
-                        disabled: m.installing || m.active != nil
+                        disabled: (m.installing && !isInstallingThis) || m.active != nil
+                            || (m.quittingAppId != nil && !isQuittingThis),
+                        loading: isInstallingThis || isQuittingThis
                     ) {
                         m.requestInstall(b)
                     }
@@ -463,21 +601,24 @@ struct TaskList: View {
                     if running.isEmpty {
                         PulseButton(
                             ink: c,
-                            title: m.t("恢复旧包", "Restore"),
+                            title: isInstallingThis ? m.t("恢复中…", "Restoring…") : m.t("恢复旧包", "Restore"),
                             icon: "arrow.uturn.backward",
                             kind: .secondary,
                             size: .small,
-                            disabled: m.installing || m.active != nil
+                            disabled: (m.installing && !isInstallingThis) || m.active != nil,
+                            loading: isInstallingThis
                         ) {
                             m.pendingRestore = b
                         }
                         PulseButton(
                             ink: c,
-                            title: m.t("后台启动并检查", "Launch & check"),
+                            title: isLaunchingThis ? m.t("启动检测中…", "Verifying…") : m.t("后台启动并检查", "Launch & check"),
                             icon: "play",
                             kind: .subtle,
                             size: .small,
                             disabled: m.installing || m.active != nil
+                                || (m.launchingBackupId != nil && !isLaunchingThis),
+                            loading: isLaunchingThis
                         ) {
                             m.launch(b)
                         }
@@ -497,10 +638,9 @@ struct TaskList: View {
                         title: m.t("清理", "Remove"),
                         kind: .danger,
                         size: .small,
-                        disabled: m.installing || m.active != nil
+                        disabled: m.installing || m.active != nil || m.deletingBackups
                     ) {
-                        cleanup = [b.id]
-                        confirmDelete = true
+                        m.pendingDeleteBackups = [b]
                     }
                 }
             }

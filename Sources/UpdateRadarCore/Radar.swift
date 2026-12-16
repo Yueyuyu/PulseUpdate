@@ -1,5 +1,23 @@
 import Foundation
 
+package struct ScanProgress: Sendable {
+    package enum Phase: String, Sendable {
+        case scanning
+        case checking
+        case finalizing
+    }
+    package var phase: Phase
+    package var completed: Int
+    package var total: Int
+    package var currentApp: String
+    package init(phase: Phase, completed: Int = 0, total: Int = 0, currentApp: String = "") {
+        self.phase = phase
+        self.completed = completed
+        self.total = total
+        self.currentApp = currentApp
+    }
+}
+
 package enum Radar {
     static let parserRevision = 6
 
@@ -119,10 +137,11 @@ package enum Radar {
 
     package static func run(
         home: Home, online: Bool = false, due: Bool = false, only: String? = nil, verify: Bool = false,
-        early: Bool = false
+        early: Bool = false, progress: (@Sendable (ScanProgress) -> Void)? = nil
     ) async throws -> [Finding] {
         let lock = try home.lock("scan")
         defer { lock.unlock() }
+        progress?(ScanProgress(phase: .scanning))
         var settings = try home.settings()
         let db = try Store(home)
         let ext = try Rules.load(home, settings)
@@ -201,14 +220,34 @@ package enum Radar {
             }
         }
         let snapshot = settings
+        let pendingTotal = pending.count
+        if online && pendingTotal > 0 {
+            progress?(
+                ScanProgress(
+                    phase: .checking, completed: 0, total: pendingTotal, currentApp: pending.first?.name ?? ""))
+        }
+        var completed = 0
         await withTaskGroup(of: Finding.self) { group in
             for (i, a) in pending.enumerated() {
-                if i >= 4, let f = await group.next() { output.append(f) }
+                if i >= 4, let f = await group.next() {
+                    output.append(f)
+                    completed += 1
+                    progress?(
+                        ScanProgress(
+                            phase: .checking, completed: completed, total: pendingTotal, currentApp: f.app.name))
+                }
                 group.addTask { await inspect(a, snapshot, client, home, ext[a.bundle]) }
             }
-            for await f in group { output.append(f) }
+            for await f in group {
+                output.append(f)
+                completed += 1
+                progress?(
+                    ScanProgress(
+                        phase: .checking, completed: completed, total: pendingTotal, currentApp: f.app.name))
+            }
         }
         try Task.checkCancellation()
+        progress?(ScanProgress(phase: .finalizing, completed: pendingTotal, total: pendingTotal))
         output.sort { $0.app.name.localizedStandardCompare($1.app.name) == .orderedAscending }
         if verify { return output }
         try db.transaction {

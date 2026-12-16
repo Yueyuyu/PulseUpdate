@@ -167,6 +167,77 @@ extension WindowController {
             try await shot("IntroStep3")
             m.step = 0
 
+            // 6b. Custom Modals (Install Confirm Light/Dark, Restore Confirm, Delete Backups, Attention) & Live Progress States
+            m.config.appearance = "light"
+            m.config.language = "zh"
+            m.go(.overview)
+            let modalBase =
+                m.updates.first(where: { $0.app.bundle == Catalog.codex })
+                ?? m.updates.first
+                ?? m.apps.first
+            if let f = modalBase {
+                var repl = f.app
+                repl.version = f.release?.version ?? "26.1212.41233"
+                let mockBackup = Backup(
+                    id: UUID().uuidString, app: f.app, replacement: repl, when: Date(), bytes: 258_420_000,
+                    state: "staged")
+
+                // Checking live progress banner
+                m.busy = true
+                m.scanOnline = true
+                m.scanCompleted = 14
+                m.scanTotal = 38
+                m.scanStatus = "正在核对 Visual Studio Code…"
+                try await shot("CheckingProgress", 1080, 740)
+                m.busy = false
+                m.scanOnline = false
+                m.scanCompleted = 0
+                m.scanTotal = 0
+                m.scanStatus = ""
+
+                // Installing live progress banner + inline row progress
+                m.installing = true
+                m.installingId = f.id
+                m.installingBackupId = mockBackup.id
+                m.installingName = f.app.name
+                m.installingProgress = 0.54
+                m.installingStatus = "正在核验 Apple 签名与公证…"
+                try await shot("InstallingProgress", 1080, 740)
+                m.installing = false
+                m.installingId = nil
+                m.installingBackupId = nil
+                m.installingName = ""
+                m.installingProgress = 0
+                m.installingStatus = ""
+
+                // Install confirm modal (Light & Dark)
+                m.pendingInstall = mockBackup
+                try await shot("InstallConfirmLight", 1080, 740)
+                m.config.appearance = "dark"
+                try await shot("InstallConfirmDark", 1080, 740)
+                m.pendingInstall = nil
+
+                // Restore confirm modal (Light)
+                m.config.appearance = "light"
+                m.pendingRestore = mockBackup
+                try await shot("RestoreConfirmLight", 1080, 740)
+                m.pendingRestore = nil
+
+                // Delete backups modal (Light)
+                m.pendingDeleteBackups = [mockBackup]
+                try await shot("DeleteBackupsLight", 1080, 740)
+                m.pendingDeleteBackups = nil
+
+                // Attention modal (Light)
+                m.prompt(
+                    "系统通知此前已被关闭。请在「系统设置 → 通知 → PulseUpdate」中手动开启。",
+                    actionTitle: "打开通知设置",
+                    url: "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                )
+                try await shot("AttentionModalLight", 1080, 740)
+                m.clearAlert()
+            }
+
             // 7. Subscription Catalog Picker preview (Light & Dark)
             func shotPicker(_ name: String) async throws {
                 let win = VerificationWindow(

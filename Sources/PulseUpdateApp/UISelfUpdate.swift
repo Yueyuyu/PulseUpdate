@@ -23,7 +23,8 @@ struct SelfCheck: View {
                     title: loading ? m.t("检查中…", "Checking…") : m.t("检查自身更新", "Check PulseUpdate"),
                     kind: .secondary,
                     size: .regular,
-                    disabled: loading || !Catalog.validRepo(m.config.selfRepo)
+                    disabled: !Catalog.validRepo(m.config.selfRepo),
+                    loading: loading
                 ) {
                     loading = true
                     let repo = m.config.selfRepo

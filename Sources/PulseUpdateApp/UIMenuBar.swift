@@ -31,24 +31,20 @@ struct MenuBarPopover: View {
                     Text(statusSubtitle)
                         .font(.system(size: 11.5))
                         .monospacedDigit()
-                        .foregroundStyle(m.busy ? c.accentText : c.secondary)
+                        .foregroundStyle(m.hasLiveActivity ? c.accentText : c.secondary)
+                        .lineLimit(1)
                 }
 
                 Spacer()
 
-                if m.busy {
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.75)
-                } else {
-                    SymbolButton(
-                        ink: c,
-                        sign: "arrow.clockwise",
-                        hint: m.t("立即检查", "Check now"),
-                        size: 26
-                    ) {
-                        m.refresh(online: true)
-                    }
+                SymbolButton(
+                    ink: c,
+                    sign: "arrow.clockwise",
+                    hint: m.t("立即检查", "Check now"),
+                    size: 26,
+                    loading: m.busy
+                ) {
+                    m.refresh(online: true)
                 }
 
                 SymbolButton(
@@ -209,7 +205,22 @@ struct MenuBarPopover: View {
     }
 
     private var statusSubtitle: String {
-        if m.busy { return m.t("正在检查更新…", "Checking for updates…") }
+        if m.installing {
+            return m.t("正在安装 \(m.installingName)…", "Installing \(m.installingName)…")
+        }
+        if m.quittingAppId != nil {
+            return m.t("正在退出 \(m.quittingAppName)…", "Quitting \(m.quittingAppName)…")
+        }
+        if m.active != nil {
+            return m.t("正在更新 \(m.activeAppName)…", "Updating \(m.activeAppName)…")
+        }
+        if m.busy {
+            if m.scanTotal > 1 {
+                return m.t(
+                    "正在检查更新（\(m.scanCompleted)/\(m.scanTotal)）…", "Checking (\(m.scanCompleted)/\(m.scanTotal))…")
+            }
+            return m.t("正在检查更新…", "Checking for updates…")
+        }
         if m.config.privacy { return m.t("隐私模式", "Privacy mode") }
         let n = visibleUpdates.count
         if n == 0 { return m.t("无待处理更新", "Up to date") }

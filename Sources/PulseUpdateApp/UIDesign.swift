@@ -286,6 +286,7 @@ enum PulseButtonKind {
     case ghost
     case verified
     case danger
+    case dangerSolid
 }
 
 enum PulseButtonSize {
@@ -337,6 +338,33 @@ struct Press: ButtonStyle {
     }
 }
 
+struct PulseSpinner: View {
+    let color: Color
+    var size: CGFloat = 12
+    var lineWidth: CGFloat = 1.75
+    @LocalState private var spinning = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(color.opacity(0.24), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: 0.72)
+                .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(spinning ? 360 : 0))
+        }
+        .frame(width: size, height: size)
+        .onAppear {
+            guard !reduced else { return }
+            spinning = false
+            withAnimation(.linear(duration: 0.85).repeatForever(autoreverses: false)) {
+                spinning = true
+            }
+        }
+    }
+}
+
 struct PulseButton: View {
     let ink: Ink
     let title: String
@@ -347,13 +375,16 @@ struct PulseButton: View {
     var fullWidth: Bool = false
     var fixedWidth: CGFloat? = nil
     var disabled: Bool = false
+    var loading: Bool = false
     var action: () -> Void
 
     @LocalState private var hovered = false
 
+    private var isInteractive: Bool { !disabled && !loading }
+
     private var foreground: Color {
         switch kind {
-        case .primary, .ready: ink.onAccent
+        case .primary, .ready, .dangerSolid: ink.onAccent
         case .secondary: ink.text.opacity(0.88)
         case .ghost: ink.secondary
         case .subtle: ink.accentText
@@ -364,22 +395,23 @@ struct PulseButton: View {
 
     private var background: Color {
         switch kind {
-        case .primary: hovered && !disabled ? ink.accentHover : ink.accent
-        case .ready: hovered && !disabled ? ink.verifiedSolidHover : ink.verifiedSolid
-        case .secondary: hovered && !disabled ? ink.surfaceSubtle : ink.surface
+        case .primary: hovered && isInteractive ? ink.accentHover : ink.accent
+        case .ready: hovered && isInteractive ? ink.verifiedSolidHover : ink.verifiedSolid
+        case .secondary: hovered && isInteractive ? ink.surfaceSubtle : ink.surface
         case .subtle:
-            hovered && !disabled ? ink.accentSoft.opacity(0.95) : ink.accentSoft.opacity(ink.dark ? 0.85 : 0.78)
-        case .ghost: hovered && !disabled ? ink.hover : .clear
-        case .verified: hovered && !disabled ? ink.verifiedSoft.opacity(0.95) : ink.verifiedSoft
-        case .danger: hovered && !disabled ? ink.dangerSoft.opacity(0.95) : ink.dangerSoft
+            hovered && isInteractive ? ink.accentSoft.opacity(0.95) : ink.accentSoft.opacity(ink.dark ? 0.85 : 0.78)
+        case .ghost: hovered && isInteractive ? ink.hover : .clear
+        case .verified: hovered && isInteractive ? ink.verifiedSoft.opacity(0.95) : ink.verifiedSoft
+        case .danger: hovered && isInteractive ? ink.dangerSoft.opacity(0.95) : ink.dangerSoft
+        case .dangerSolid: hovered && isInteractive ? ink.danger.opacity(0.88) : ink.danger
         }
     }
 
     private var border: Color {
         switch kind {
-        case .primary, .ready: Color.white.opacity(ink.dark ? 0.12 : 0.18)
-        case .secondary: hovered && !disabled ? ink.tertiary.opacity(0.42) : ink.line
-        case .subtle: ink.accentBorder.opacity(hovered && !disabled ? 0.8 : 0.45)
+        case .primary, .ready, .dangerSolid: Color.white.opacity(ink.dark ? 0.12 : 0.18)
+        case .secondary: hovered && isInteractive ? ink.tertiary.opacity(0.42) : ink.line
+        case .subtle: ink.accentBorder.opacity(hovered && isInteractive ? 0.8 : 0.45)
         case .ghost: .clear
         case .verified: ink.verified.opacity(0.22)
         case .danger: ink.danger.opacity(0.22)
@@ -389,7 +421,9 @@ struct PulseButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                if !icon.isEmpty {
+                if loading {
+                    PulseSpinner(color: foreground, size: size == .small ? 11.5 : 13, lineWidth: 1.75)
+                } else if !icon.isEmpty {
                     Image(systemName: icon)
                         .font(.system(size: size.fontSize - 1, weight: .semibold))
                 }
@@ -398,13 +432,14 @@ struct PulseButton: View {
                         .font(
                             .system(
                                 size: size.fontSize,
-                                weight: (kind == .primary || kind == .ready) ? .semibold : .medium
+                                weight: (kind == .primary || kind == .ready || kind == .dangerSolid)
+                                    ? .semibold : .medium
                             )
                         )
                         .lineLimit(1)
                         .fixedSize(horizontal: !fullWidth, vertical: true)
                 }
-                if !trailingIcon.isEmpty {
+                if !loading && !trailingIcon.isEmpty {
                     Image(systemName: trailingIcon)
                         .font(.system(size: size.fontSize - 1, weight: .semibold))
                 }
@@ -421,13 +456,15 @@ struct PulseButton: View {
             .shadow(
                 color: kind == .primary
                     ? ink.accent.opacity(ink.dark ? 0.24 : 0.16)
-                    : (kind == .ready ? ink.verifiedSolid.opacity(ink.dark ? 0.24 : 0.16) : .clear),
+                    : (kind == .ready
+                        ? ink.verifiedSolid.opacity(ink.dark ? 0.24 : 0.16)
+                        : (kind == .dangerSolid ? ink.danger.opacity(ink.dark ? 0.24 : 0.16) : .clear)),
                 radius: 4, y: 1.5
             )
         }
         .buttonStyle(Press())
-        .disabled(disabled)
-        .opacity(disabled ? 0.45 : 1)
+        .disabled(!isInteractive)
+        .opacity(disabled && !loading ? 0.45 : (loading ? 0.92 : 1))
         .onHover { hovered = $0 }
     }
 }
@@ -439,24 +476,82 @@ struct SymbolButton: View {
     var active: Bool = false
     var activeColor: Color? = nil
     var size: CGFloat = 28
+    var loading: Bool = false
     var action: () -> Void
     @LocalState private var over = false
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: sign)
-                .font(.system(size: size * 0.48, weight: .medium))
-                .foregroundStyle(active ? (activeColor ?? ink.star) : (over ? ink.text : ink.secondary))
-                .frame(width: size, height: size)
-                .background(
-                    over ? ink.hover : .clear,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                )
+            Group {
+                if loading {
+                    PulseSpinner(color: ink.accent, size: size * 0.48, lineWidth: 1.75)
+                } else {
+                    Image(systemName: sign)
+                        .font(.system(size: size * 0.48, weight: .medium))
+                        .foregroundStyle(active ? (activeColor ?? ink.star) : (over ? ink.text : ink.secondary))
+                }
+            }
+            .frame(width: size, height: size)
+            .background(
+                over && !loading ? ink.hover : .clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
         }
         .buttonStyle(Press())
+        .disabled(loading)
         .help(hint)
         .accessibilityLabel(hint)
         .onHover { over = $0 }
+    }
+}
+
+struct ActivityProgressBar: View {
+    let ink: Ink
+    var value: Double? = nil
+    var tint: Color? = nil
+    var height: CGFloat = 3
+    var rounded: Bool = true
+    @LocalState private var sweep = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let color = tint ?? ink.accent
+        let corner = rounded ? height / 2 : 0
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(ink.surfaceSubtle)
+
+                if let value, value > 0 {
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .fill(color)
+                        .frame(width: max(height * 2, geo.size.width * min(1, max(0, value))))
+                        .animation(reduced ? nil : .easeOut(duration: 0.22), value: value)
+                } else {
+                    let barWidth = max(44, geo.size.width * 0.28)
+                    RoundedRectangle(cornerRadius: corner, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [color.opacity(0.25), color, color.opacity(0.25)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: barWidth)
+                        .offset(x: sweep ? geo.size.width : -barWidth)
+                        .onAppear {
+                            guard !reduced else { return }
+                            sweep = false
+                            withAnimation(.easeInOut(duration: 1.25).repeatForever(autoreverses: false)) {
+                                sweep = true
+                            }
+                        }
+                }
+            }
+            .clipped()
+        }
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
 }
 
@@ -912,6 +1007,7 @@ struct EmptyStateView: View {
     let subtitle: String
     var actionTitle: String = ""
     var actionIcon: String = "arrow.clockwise"
+    var actionLoading: Bool = false
     var action: (() -> Void)? = nil
 
     var body: some View {
@@ -934,8 +1030,11 @@ struct EmptyStateView: View {
                 .frame(maxWidth: 340)
                 .fixedSize(horizontal: false, vertical: true)
             if !actionTitle.isEmpty, let action {
-                PulseButton(ink: ink, title: actionTitle, icon: actionIcon, kind: .primary, action: action)
-                    .padding(.top, 4)
+                PulseButton(
+                    ink: ink, title: actionTitle, icon: actionIcon, kind: .primary, loading: actionLoading,
+                    action: action
+                )
+                .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity)

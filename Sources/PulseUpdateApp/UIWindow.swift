@@ -32,6 +32,12 @@ struct Dashboard: View {
                         .frame(height: 1)
                         .zIndex(10)
 
+                    if m.hasLiveActivity {
+                        liveActivityBanner
+                            .zIndex(9)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+
                     HStack(spacing: 0) {
                         ScrollViewReader { proxy in
                             ScrollView {
@@ -125,62 +131,59 @@ struct Dashboard: View {
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
-        .disabled(m.step > 0)
-        .overlay { if m.step > 0 { Intro() } }
-        .alert(
-            m.t("需要处理", "Attention"),
-            isPresented: Binding(get: { !m.alert.isEmpty }, set: { if !$0 { m.clearAlert() } })
-        ) {
-            if !m.alertActionTitle.isEmpty, let url = m.alertActionURL {
-                Button(m.alertActionTitle) {
-                    if !m.testing { NSWorkspace.shared.open(url) }
-                    m.clearAlert()
+        .disabled(m.hasModalOverlay)
+        .overlay {
+            ZStack {
+                if m.step > 0 {
+                    Intro()
                 }
-                Button(m.t("稍后", "Later"), role: .cancel) { m.clearAlert() }
-            } else {
-                Button(m.t("知道了", "OK")) { m.clearAlert() }
-            }
-        } message: {
-            Text(m.alert)
-        }
-        .alert(
-            m.t("确认本地安装", "Confirm installation"),
-            isPresented: Binding(get: { m.pendingInstall != nil }, set: { if !$0 { m.pendingInstall = nil } }),
-            presenting: m.pendingInstall
-        ) { b in
-            Button(m.t("取消", "Cancel"), role: .cancel) { m.pendingInstall = nil }
-            Button(m.t("确认安装", "Install")) {
-                let release = m.apps.first { $0.id == b.app.path }
-                m.pendingInstall = nil
-                m.confirm(b, release, restore: false)
-            }
-        } message: { b in
-            Text(
-                b.app.name + "  " + b.app.version + " → " + b.replacement.version + "\n" + b.app.path
-                    + m.t(
-                        "\n已完成官方签名与公证核验。安装将原子替换应用包，旧版自动保留在「备份与恢复」中（不修改用户数据）。",
-                        "\nOfficial signature & notarization verified. The bundle will be swapped atomically and the previous copy kept in Backups."
+                if let b = m.pendingInstall {
+                    InstallConfirmModal(
+                        backup: b,
+                        onCancel: { m.pendingInstall = nil },
+                        onConfirm: {
+                            let release = m.apps.first { $0.id == b.app.path }
+                            m.pendingInstall = nil
+                            m.confirm(b, release, restore: false)
+                        }
                     )
-            )
-        }
-        .alert(
-            m.t("确认恢复旧版应用包", "Confirm restore"),
-            isPresented: Binding(get: { m.pendingRestore != nil }, set: { if !$0 { m.pendingRestore = nil } }),
-            presenting: m.pendingRestore
-        ) { b in
-            Button(m.t("取消", "Cancel"), role: .cancel) { m.pendingRestore = nil }
-            Button(m.t("恢复旧包", "Restore")) {
-                m.pendingRestore = nil
-                m.confirm(b, nil, restore: true)
-            }
-        } message: { b in
-            Text(
-                b.app.name + "  " + b.replacement.version + " → " + b.app.version + "\n" + b.app.path
-                    + m.t(
-                        "\n仅交换应用包，无法撤销新版启动后已执行的用户数据迁移。",
-                        "\nOnly the app bundle is restored. Data migrations already performed cannot be reversed."
+                }
+                if let b = m.pendingRestore {
+                    RestoreConfirmModal(
+                        backup: b,
+                        onCancel: { m.pendingRestore = nil },
+                        onConfirm: {
+                            m.pendingRestore = nil
+                            m.confirm(b, nil, restore: true)
+                        }
                     )
-            )
+                }
+                if let list = m.pendingDeleteBackups, !list.isEmpty {
+                    DeleteBackupsModal(
+                        backups: list,
+                        onCancel: { m.pendingDeleteBackups = nil },
+                        onConfirm: {
+                            m.pendingDeleteBackups = nil
+                            m.deleteBackups(list)
+                        }
+                    )
+                }
+                if !m.alert.isEmpty {
+                    AttentionModal(
+                        message: m.alert,
+                        actionTitle: m.alertActionTitle,
+                        actionURL: m.alertActionURL,
+                        onDismiss: { m.clearAlert() },
+                        onAction: {
+                            if let url = m.alertActionURL, !m.testing {
+                                NSWorkspace.shared.open(url)
+                            }
+                            m.clearAlert()
+                        }
+                    )
+                }
+            }
+            .animation(.easeOut(duration: 0.16), value: m.hasModalOverlay)
         }
         .environment(\.colorScheme, m.night ? .dark : .light)
         .tint(c.accent)
@@ -332,6 +335,7 @@ struct Dashboard: View {
                 .font(.system(size: 11.5))
                 .monospacedDigit()
                 .foregroundStyle(c.tertiary)
+                .lineLimit(1)
             }
 
             Spacer(minLength: 10)
@@ -343,9 +347,9 @@ struct Dashboard: View {
 
             PulseButton(
                 ink: c,
-                title: m.busy ? m.t("停止", "Stop") : m.t("检查更新", "Check"),
+                title: m.busy ? m.t("停止检查", "Stop") : m.t("检查更新", "Check"),
                 icon: m.busy ? "stop.fill" : "arrow.clockwise",
-                kind: .secondary,
+                kind: m.busy ? .subtle : .secondary,
                 size: .regular
             ) {
                 if m.busy {
@@ -363,16 +367,161 @@ struct Dashboard: View {
         .background(c.surface)
     }
 
+    // MARK: - Live Activity Banner
+
+    @ViewBuilder
+    private var liveActivityBanner: some View {
+        let isInstall = m.installing
+        let isQuitting = !isInstall && m.quittingAppId != nil
+        let isActiveUpdate = !isInstall && !isQuitting && m.active != nil
+
+        let tint: Color = isInstall ? c.verifiedSolid : c.accent
+        let bg: Color =
+            isInstall ? c.verifiedSoft.opacity(c.dark ? 0.55 : 0.78) : c.accentSoft.opacity(c.dark ? 0.48 : 0.72)
+
+        let title: String = {
+            if isInstall {
+                return m.installingRestore
+                    ? m.t("正在恢复 \(m.installingName)", "Restoring \(m.installingName)")
+                    : m.t("正在安装 \(m.installingName)", "Installing \(m.installingName)")
+            }
+            if isQuitting {
+                return m.t("正在退出 \(m.quittingAppName)", "Quitting \(m.quittingAppName)")
+            }
+            if isActiveUpdate {
+                let name = m.activeAppName
+                return name.isEmpty ? m.t("正在更新", "Updating") : m.t("正在更新 \(name)", "Updating \(name)")
+            }
+            return m.scanOnline ? m.t("正在检查更新", "Checking updates") : m.t("正在扫描本机", "Scanning Mac")
+        }()
+
+        let detail: String = {
+            if isInstall { return m.installingStatus }
+            if isQuitting { return m.t("退出完成后将弹出安装确认…", "Install confirmation will appear once exited…") }
+            if isActiveUpdate { return m.activeStatus }
+            return m.scanStatus
+        }()
+
+        let progressValue: Double? = {
+            if isInstall { return m.installingProgress > 0 ? m.installingProgress : nil }
+            if isQuitting { return nil }
+            if isActiveUpdate { return m.stageProgress > 0 ? m.stageProgress : nil }
+            return m.scanProgressFraction
+        }()
+
+        let metricText: String = {
+            if isInstall, m.installingProgress > 0 {
+                return "\(Int(min(100, (m.installingProgress * 100).rounded())))%"
+            }
+            if isActiveUpdate, m.stageProgress > 0 {
+                return "\(Int(min(100, (m.stageProgress * 100).rounded())))%"
+            }
+            if !isInstall && !isQuitting && !isActiveUpdate && m.scanTotal > 1 {
+                return "\(m.scanCompleted) / \(m.scanTotal)"
+            }
+            return ""
+        }()
+
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                PulseSpinner(color: isInstall ? c.verified : c.accent, size: 12.5, lineWidth: 1.8)
+
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isInstall ? c.verified : c.accentText)
+                    .lineLimit(1)
+
+                if !detail.isEmpty {
+                    Text("·")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.tertiary)
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(c.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 8)
+
+                if isActiveUpdate && !m.queue.isEmpty {
+                    SemanticPill(
+                        text: m.t("另 \(m.queue.count) 项排队", "+\(m.queue.count) queued"),
+                        foreground: c.secondary,
+                        background: c.surface
+                    )
+                }
+
+                if !metricText.isEmpty {
+                    Text(metricText)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(isInstall ? c.verified : c.accentText)
+                }
+
+                if isActiveUpdate, let activeId = m.active {
+                    Button {
+                        m.cancel(activeId, pause: false)
+                    } label: {
+                        Text(m.t("取消", "Cancel"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(c.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(c.surface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(c.line, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .background(bg)
+
+            ActivityProgressBar(ink: c, value: progressValue, tint: tint, height: 2.5, rounded: false)
+        }
+        .overlay(alignment: .bottom) { Rectangle().fill(c.line).frame(height: 1) }
+    }
+
     // MARK: - Bottom Status Bar
 
     private var footer: some View {
         HStack(spacing: 10) {
-            if m.busy {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.76)
-                Text(m.t("正在检查官方来源…", "Checking official sources…"))
+            if m.installing {
+                PulseSpinner(color: c.verified, size: 11.5, lineWidth: 1.7)
+                Text(
+                    m.installingStatus.isEmpty
+                        ? m.t("正在安装 \(m.installingName)…", "Installing \(m.installingName)…")
+                        : m.installingStatus
+                )
+                .foregroundStyle(c.verified)
+                .lineLimit(1)
+            } else if m.quittingAppId != nil {
+                PulseSpinner(color: c.accent, size: 11.5, lineWidth: 1.7)
+                Text(m.t("正在等待 \(m.quittingAppName) 退出…", "Waiting for \(m.quittingAppName) to quit…"))
                     .foregroundStyle(c.accentText)
+                    .lineLimit(1)
+            } else if m.active != nil {
+                PulseSpinner(color: c.accent, size: 11.5, lineWidth: 1.7)
+                Text(
+                    m.activeStatus.isEmpty
+                        ? m.t("正在更新 \(m.activeAppName)…", "Updating \(m.activeAppName)…")
+                        : m.activeStatus
+                )
+                .foregroundStyle(c.accentText)
+                .lineLimit(1)
+            } else if m.busy {
+                PulseSpinner(color: c.accent, size: 11.5, lineWidth: 1.7)
+                Text(
+                    (m.scanStatus.isEmpty ? m.t("正在检查官方来源…", "Checking official sources…") : m.scanStatus)
+                        + (m.scanTotal > 1 ? " (\(m.scanCompleted)/\(m.scanTotal))" : "")
+                )
+                .monospacedDigit()
+                .foregroundStyle(c.accentText)
+                .lineLimit(1)
             } else {
                 Text(m.t("已识别 \(m.apps.count) 个应用", "\(m.apps.count) apps"))
                     .monospacedDigit()
@@ -454,7 +603,10 @@ struct Dashboard: View {
                     if m.page == .overview && m.localUpgradeCount > 0 {
                         let pendingDownloads = m.pendingLocalDownloadCount
                         let isReadyOnly = pendingDownloads == 0 && m.stagedReadyCount > 0
+                        let isWorking = m.active != nil || m.installing || m.quittingAppId != nil
                         let ctaTitle: String = {
+                            if m.installing { return m.t("正在安装…", "Installing…") }
+                            if m.quittingAppId != nil { return m.t("正在退出应用…", "Quitting app…") }
                             if m.active != nil { return m.t("更新进行中…", "Updating…") }
                             if isReadyOnly { return m.t("安装已就绪", "Install ready") }
                             return m.t("一键更新 \(pendingDownloads) 项", "Update \(pendingDownloads)")
@@ -465,7 +617,7 @@ struct Dashboard: View {
                             icon: isReadyOnly ? "checkmark.circle.fill" : "arrow.down.circle.fill",
                             kind: isReadyOnly ? .ready : .primary,
                             size: .small,
-                            disabled: m.active != nil || m.installing
+                            loading: isWorking
                         ) {
                             m.upgradeAllLocal()
                         }
@@ -696,7 +848,8 @@ struct Dashboard: View {
                     "点击「立即检查」访问各软件官方公开来源，也可以在「全部应用」查看本机版本与签名。",
                     "Check official publisher feeds or browse installed versions in Library."
                 ),
-                actionTitle: m.busy ? "" : m.t("立即检查", "Check now")
+                actionTitle: m.busy ? m.t("正在检查更新…", "Checking…") : m.t("立即检查", "Check now"),
+                actionLoading: m.busy
             ) {
                 m.refresh(online: true)
             }
@@ -842,6 +995,9 @@ struct AppRow: View {
         let isSelected = m.selected == f.id
         let isStarred = m.config.policy(f.id).star
         let isActive = m.active == f.id
+        let isInstalling = m.installingId == f.id
+        let isQuitting = m.quittingAppId == f.id
+        let isChecking = m.busy && m.checkingAppId == f.id
         let isQueued = m.queue.contains { $0.id == f.id }
         let staged = m.stagedBackup(for: f)
         let outcome = m.outcomes[f.id]
@@ -942,22 +1098,55 @@ struct AppRow: View {
 
                 Spacer(minLength: 8)
 
-                trailingColumn(isSelected: isSelected, staged: staged, isActive: isActive, isQueued: isQueued)
+                trailingColumn(
+                    isSelected: isSelected, staged: staged, isActive: isActive, isQueued: isQueued,
+                    isInstalling: isInstalling, isQuitting: isQuitting, isChecking: isChecking)
             }
 
             // Inline live progress or status tray directly inside the row
-            if isActive {
-                VStack(alignment: .leading, spacing: 4) {
-                    if f.upgradeMethod.isPackageDownload {
-                        if m.stageProgress > 0 {
-                            ProgressView(value: min(1.0, m.stageProgress))
-                                .progressViewStyle(.linear)
-                                .tint(c.accent)
-                        } else {
-                            ProgressView()
-                                .progressViewStyle(.linear)
-                                .tint(c.accent)
+            if isInstalling {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(
+                        ink: c,
+                        value: m.installingProgress > 0 ? m.installingProgress : nil,
+                        tint: c.verifiedSolid,
+                        height: 3.5
+                    )
+                    HStack {
+                        Text(m.installingStatus)
+                            .lineLimit(1)
+                        Spacer()
+                        if m.installingProgress > 0 {
+                            Text("\(Int(min(100, (m.installingProgress * 100).rounded())))%")
+                                .monospacedDigit()
                         }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.verified)
+                }
+                .padding(.leading, compact ? 46 : 50)
+            } else if isQuitting {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 3.5)
+                    Text(
+                        m.t(
+                            "正在请求退出 \(f.app.name)，完成后将弹出安装确认…",
+                            "Quitting \(f.app.name) before install confirmation…")
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.accentText)
+                    .lineLimit(1)
+                }
+                .padding(.leading, compact ? 46 : 50)
+            } else if isActive {
+                VStack(alignment: .leading, spacing: 5) {
+                    if f.upgradeMethod.isPackageDownload {
+                        ActivityProgressBar(
+                            ink: c,
+                            value: m.stageProgress > 0 ? m.stageProgress : nil,
+                            tint: c.accent,
+                            height: 3.5
+                        )
                         HStack {
                             Text(m.activeStatus)
                                 .lineLimit(1)
@@ -970,14 +1159,21 @@ struct AppRow: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(c.secondary)
                     } else {
-                        ProgressView()
-                            .progressViewStyle(.linear)
-                            .tint(c.accent)
+                        ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 3.5)
                         Text(m.activeStatus)
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(c.secondary)
                             .lineLimit(1)
                     }
+                }
+                .padding(.leading, compact ? 46 : 50)
+            } else if isChecking {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 3)
+                    Text(m.scanStatus.isEmpty ? m.t("正在检查官方来源…", "Checking official source…") : m.scanStatus)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.accentText)
+                        .lineLimit(1)
                 }
                 .padding(.leading, compact ? 46 : 50)
             } else if let outcome, !outcome.isEmpty, m.page == .overview, staged == nil {
@@ -1032,11 +1228,14 @@ struct AppRow: View {
     }
 
     @ViewBuilder
-    private func trailingColumn(isSelected: Bool, staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
+    private func trailingColumn(
+        isSelected: Bool, staged: Backup?, isActive: Bool, isQueued: Bool, isInstalling: Bool, isQuitting: Bool,
+        isChecking: Bool
+    ) -> some View {
         let c = m.ink
         if m.page == .overview || (m.page == .stars && hasUpdate) {
             HStack(spacing: 6) {
-                if m.page == .overview && hovered && !isActive && !isQueued {
+                if m.page == .overview && hovered && !isActive && !isQueued && !isInstalling && !isQuitting {
                     SymbolButton(
                         ink: c,
                         sign: "eye.slash",
@@ -1046,7 +1245,9 @@ struct AppRow: View {
                         m.pauseApp(f)
                     }
                 }
-                inlineUpgradeAction(staged: staged, isActive: isActive, isQueued: isQueued)
+                inlineUpgradeAction(
+                    staged: staged, isActive: isActive, isQueued: isQueued, isInstalling: isInstalling,
+                    isQuitting: isQuitting)
             }
         } else if m.page == .all && m.filter == 3 {
             let p = m.config.policy(f.id)
@@ -1080,12 +1281,13 @@ struct AppRow: View {
         } else if m.canEnableOptionalFeed(f) {
             PulseButton(
                 ink: c,
-                title: m.t("启用检测", "Enable"),
+                title: isChecking ? m.t("检查中…", "Checking…") : m.t("启用检测", "Enable"),
                 icon: "antenna.radiowaves.left.and.right",
                 kind: .subtle,
                 size: .small,
                 fixedWidth: compact ? 88 : 96,
-                disabled: m.busy
+                disabled: m.busy && !isChecking,
+                loading: isChecking
             ) {
                 m.enableOptionalFeed(f)
             }
@@ -1121,11 +1323,12 @@ struct AppRow: View {
                         ink: c,
                         sign: "arrow.clockwise",
                         hint: m.t("重新检查此应用", "Recheck this app"),
-                        size: 26
+                        size: 26,
+                        loading: isChecking
                     ) {
                         m.refresh(online: true, only: f.id)
                     }
-                    .disabled(m.busy)
+                    .disabled(m.busy && !isChecking)
                 }
 
                 Image(systemName: "chevron.right")
@@ -1136,10 +1339,30 @@ struct AppRow: View {
     }
 
     @ViewBuilder
-    private func inlineUpgradeAction(staged: Backup?, isActive: Bool, isQueued: Bool) -> some View {
+    private func inlineUpgradeAction(
+        staged: Backup?, isActive: Bool, isQueued: Bool, isInstalling: Bool, isQuitting: Bool
+    ) -> some View {
         let c = m.ink
         let buttonWidth: CGFloat = compact ? 88 : 96
-        if isActive {
+        if isInstalling {
+            PulseButton(
+                ink: c,
+                title: m.installingRestore ? m.t("恢复中…", "Restoring…") : m.t("安装中…", "Installing…"),
+                kind: .ready,
+                size: .small,
+                fixedWidth: buttonWidth,
+                loading: true
+            ) {}
+        } else if isQuitting {
+            PulseButton(
+                ink: c,
+                title: m.t("退出中…", "Quitting…"),
+                kind: .secondary,
+                size: .small,
+                fixedWidth: buttonWidth,
+                loading: true
+            ) {}
+        } else if isActive {
             HStack(spacing: 5) {
                 if f.upgradeMethod.isPackageDownload {
                     PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .small) {
@@ -1167,7 +1390,7 @@ struct AppRow: View {
                 kind: .ready,
                 size: .small,
                 fixedWidth: buttonWidth,
-                disabled: m.installing || m.active != nil
+                disabled: m.installing || m.active != nil || m.quittingAppId != nil
             ) {
                 m.requestInstall(staged)
             }
@@ -1185,7 +1408,7 @@ struct AppRow: View {
                     kind: .subtle,
                     size: .small,
                     fixedWidth: buttonWidth,
-                    disabled: m.installing
+                    disabled: m.installing || m.quittingAppId != nil
                 ) {
                     m.startUpgrade(f)
                 }

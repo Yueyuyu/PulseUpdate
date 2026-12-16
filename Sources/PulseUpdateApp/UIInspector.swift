@@ -16,15 +16,17 @@ struct InspectorPane: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(c.secondary)
                 Spacer()
+                let isCheckingThis = m.busy && (m.checkingAppId == nil || m.checkingAppId == f.id)
                 SymbolButton(
                     ink: c,
                     sign: "arrow.clockwise",
                     hint: m.t("检查此应用", "Check this app"),
-                    size: 26
+                    size: 26,
+                    loading: isCheckingThis
                 ) {
                     m.refresh(online: true, only: f.id)
                 }
-                .disabled(m.busy)
+                .disabled(m.busy && !isCheckingThis)
 
                 SymbolButton(
                     ink: c,
@@ -316,10 +318,29 @@ struct Inspector: View {
             // Primary contextual local upgrade actions
             let staged = m.stagedBackup(for: f)
             let isActive = m.active == f.id
+            let isInstalling = m.installingId == f.id
+            let isQuitting = m.quittingAppId == f.id
+            let isChecking = m.busy && m.checkingAppId == f.id
             let isQueued = m.queue.contains { $0.id == f.id }
 
             WrapFlowLayout(spacing: 8, lineSpacing: 8) {
-                if isActive {
+                if isInstalling {
+                    PulseButton(
+                        ink: c,
+                        title: m.installingRestore ? m.t("正在恢复…", "Restoring…") : m.t("正在安装…", "Installing…"),
+                        kind: .ready,
+                        size: .regular,
+                        loading: true
+                    ) {}
+                } else if isQuitting {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("正在退出应用…", "Quitting app…"),
+                        kind: .secondary,
+                        size: .regular,
+                        loading: true
+                    ) {}
+                } else if isActive {
                     if f.upgradeMethod.isPackageDownload {
                         PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .regular) {
                             m.cancel(f.id, pause: true)
@@ -341,7 +362,7 @@ struct Inspector: View {
                         icon: "checkmark.circle.fill",
                         kind: .ready,
                         size: .regular,
-                        disabled: m.installing || m.active != nil
+                        disabled: m.installing || m.active != nil || m.quittingAppId != nil
                     ) {
                         m.requestInstall(staged)
                     }
@@ -352,7 +373,7 @@ struct Inspector: View {
                         icon: "arrow.down.circle.fill",
                         kind: .primary,
                         size: .regular,
-                        disabled: m.installing
+                        disabled: m.installing || m.quittingAppId != nil
                     ) {
                         m.startUpgrade(f)
                     }
@@ -369,11 +390,12 @@ struct Inspector: View {
                 } else if m.canEnableOptionalFeed(f) {
                     PulseButton(
                         ink: c,
-                        title: m.t("启用公开源检测", "Enable feed check"),
+                        title: isChecking ? m.t("正在检查…", "Checking…") : m.t("启用公开源检测", "Enable feed check"),
                         icon: "antenna.radiowaves.left.and.right",
                         kind: .primary,
                         size: .regular,
-                        disabled: m.busy
+                        disabled: m.busy && !isChecking,
+                        loading: isChecking
                     ) {
                         m.enableOptionalFeed(f)
                     }
@@ -392,14 +414,45 @@ struct Inspector: View {
                 }
             }
 
-            if isActive {
-                VStack(alignment: .leading, spacing: 4) {
-                    if f.upgradeMethod.isPackageDownload {
-                        if m.stageProgress > 0 {
-                            ProgressView(value: min(1.0, m.stageProgress)).progressViewStyle(.linear).tint(c.accent)
-                        } else {
-                            ProgressView().progressViewStyle(.linear).tint(c.accent)
+            if isInstalling {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(
+                        ink: c,
+                        value: m.installingProgress > 0 ? m.installingProgress : nil,
+                        tint: c.verifiedSolid,
+                        height: 4
+                    )
+                    HStack {
+                        Text(m.installingStatus).lineLimit(1)
+                        Spacer()
+                        if m.installingProgress > 0 {
+                            Text("\(Int(min(100, (m.installingProgress * 100).rounded())))%").monospacedDigit()
                         }
+                    }
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.verified)
+                }
+            } else if isQuitting {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 4)
+                    Text(
+                        m.t(
+                            "正在请求退出 \(f.app.name)，完成后将弹出安装确认…",
+                            "Quitting \(f.app.name) before install confirmation…")
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.accentText)
+                    .lineLimit(1)
+                }
+            } else if isActive {
+                VStack(alignment: .leading, spacing: 5) {
+                    if f.upgradeMethod.isPackageDownload {
+                        ActivityProgressBar(
+                            ink: c,
+                            value: m.stageProgress > 0 ? m.stageProgress : nil,
+                            tint: c.accent,
+                            height: 4
+                        )
                         HStack {
                             Text(m.activeStatus).lineLimit(1)
                             Spacer()
@@ -410,12 +463,20 @@ struct Inspector: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(c.secondary)
                     } else {
-                        ProgressView().progressViewStyle(.linear).tint(c.accent)
+                        ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 4)
                         Text(m.activeStatus)
                             .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(c.secondary)
                             .lineLimit(1)
                     }
+                }
+            } else if isChecking {
+                VStack(alignment: .leading, spacing: 5) {
+                    ActivityProgressBar(ink: c, value: nil, tint: c.accent, height: 3.5)
+                    Text(m.scanStatus.isEmpty ? m.t("正在检查官方来源…", "Checking official source…") : m.scanStatus)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(c.accentText)
+                        .lineLimit(1)
                 }
             } else if let text = m.outcomes[f.id], !text.isEmpty {
                 Text(text)
@@ -523,7 +584,8 @@ struct Inspector: View {
                             icon: "sparkles",
                             kind: .subtle,
                             size: .small,
-                            disabled: m.summarizing || m.testing
+                            disabled: m.testing,
+                            loading: m.summarizing
                         ) {
                             m.summarizing = true
                             let id = f.id
@@ -634,13 +696,15 @@ struct Inspector: View {
                     Text(m.t("公开来源探测记录", "Source probe records"))
                         .font(.system(size: 13.5, weight: .semibold))
                     Spacer()
+                    let isCheckingThis = m.busy && (m.checkingAppId == nil || m.checkingAppId == f.id)
                     PulseButton(
                         ink: c,
-                        title: m.t("重新检查", "Recheck"),
+                        title: isCheckingThis ? m.t("检查中…", "Checking…") : m.t("重新检查", "Recheck"),
                         icon: "arrow.clockwise",
                         kind: .secondary,
                         size: .small,
-                        disabled: m.busy
+                        disabled: m.busy && !isCheckingThis,
+                        loading: isCheckingThis
                     ) {
                         m.refresh(online: true, only: f.id)
                     }

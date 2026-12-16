@@ -252,3 +252,67 @@ private func fixture(_ u: URL, _ version: String) throws {
     #expect(!Verification.onlyUnstapledNotaryTicket(mixedError))
     #expect(!Verification.onlyUnstapledNotaryTicket("unexpected error output"))
 }
+
+@Test func stagedBackupMatchingAndScanProgress() async throws {
+    let baseApp = App(
+        name: "Codex", bundle: Catalog.codex, path: "/Applications/Codex.app", version: "26.1212.21740",
+        build: "41015", team: "2DC432GLL2", identity: "1/100", owner: .independent)
+    let stagedOld = App(
+        name: "Codex", bundle: Catalog.codex, path: "/Applications/Codex.app", version: "26.1212.32238",
+        build: "41100", team: "2DC432GLL2", identity: "1/200", owner: .independent)
+    let backup = Backup(
+        id: UUID().uuidString, app: baseApp, replacement: stagedOld, when: Date(), bytes: 1024, state: "staged")
+
+    // Exact match for independent verified package succeeds
+    let matchingFinding = Finding(
+        app: baseApp, status: .published, release: Release(version: "26.1212.32238", build: "41100"))
+    #expect(backup.matchesStaged(matchingFinding))
+
+    // Newer upstream release invalidates stale staged independent package
+    let newerFinding = Finding(
+        app: baseApp, status: .published, release: Release(version: "26.1212.41233", build: "41233"))
+    #expect(!backup.matchesStaged(newerFinding))
+
+    // Changed local identity invalidates staged package
+    var movedApp = baseApp
+    movedApp.identity = "1/999"
+    #expect(!backup.matchesStaged(Finding(app: movedApp, status: .published, release: matchingFinding.release)))
+
+    // Signed direct (vendor) allows staged version newer than installed even if web version differs slightly
+    let vendorBase = App(
+        name: "Antigravity", bundle: "com.google.antigravity", path: "/Applications/Antigravity.app",
+        version: "2.40.1", team: "EQHXZ8M8AV", identity: "1/300", owner: .vendor)
+    let vendorStaged = App(
+        name: "Antigravity", bundle: "com.google.antigravity", path: "/Applications/Antigravity.app",
+        version: "2.40.9", team: "EQHXZ8M8AV", identity: "1/301", owner: .vendor)
+    let vendorBackup = Backup(
+        id: UUID().uuidString, app: vendorBase, replacement: vendorStaged, when: Date(), bytes: 1024,
+        state: "staged")
+    let vendorFinding = Finding(app: vendorBase, status: .available, release: Release(version: "2.41.0"))
+    #expect(vendorBackup.matchesStaged(vendorFinding))
+
+    // Radar.run emits scanning and finalizing phases even on offline run
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    final class Collector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list = [ScanProgress.Phase]()
+        func add(_ phase: ScanProgress.Phase) {
+            lock.lock()
+            list.append(phase)
+            lock.unlock()
+        }
+        func snapshot() -> [ScanProgress.Phase] {
+            lock.lock()
+            defer { lock.unlock() }
+            return list
+        }
+    }
+    let phases = Collector()
+    _ = try await Radar.run(home: h, online: false, only: "org.nonexistent.example") { update in
+        phases.add(update.phase)
+    }
+    let recorded = phases.snapshot()
+    #expect(recorded.first == .scanning)
+    #expect(recorded.last == .finalizing)
+}

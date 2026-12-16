@@ -3,8 +3,27 @@ import Foundation
 
 package struct Backup: Codable, Sendable, Identifiable {
     package var id: String, app: App, replacement: App, when: Date, bytes: Int64, state: String
+    package init(id: String, app: App, replacement: App, when: Date, bytes: Int64, state: String) {
+        self.id = id
+        self.app = app
+        self.replacement = replacement
+        self.when = when
+        self.bytes = bytes
+        self.state = state
+    }
     func location(_ home: Home) -> URL {
         home.file("vault/" + id).appendingPathComponent(URL(fileURLWithPath: app.path).lastPathComponent)
+    }
+    package func matchesStaged(_ f: Finding) -> Bool {
+        guard state == "staged", app.path == f.id else { return false }
+        if !app.identity.isEmpty, !f.app.identity.isEmpty, app.identity != f.app.identity {
+            return false
+        }
+        guard let r = f.release else { return true }
+        let exact = replacement.version == r.version && (r.build.isEmpty || replacement.build == r.build)
+        if exact { return true }
+        let direct = f.app.owner != .independent
+        return direct && replacement.version.compared(to: f.app.version) == .orderedDescending
     }
 }
 enum Exchange {
@@ -119,7 +138,7 @@ private final class RangeProgressTracker: @unchecked Sendable {
         let speed = formatSpeed(Double(current) / elapsed)
         let writtenText = ByteCountFormatter.string(fromByteCount: current, countStyle: .file)
         let expectedText = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
-        progress(fraction * 0.85)
+        progress(0.08 + fraction * 0.77)
         let suffix = speed.isEmpty ? "" : " · \(speed)"
         status("正在并发下载官方安装包 · \(writtenText) / \(expectedText)\(suffix)")
     }
@@ -316,6 +335,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
     }
 
     func download(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
+        status("正在探测官方下载源…")
         if let (finalURL, headResponse, total) = await probeHead(url: url, configuration: configuration) {
             do {
                 return try await downloadRanged(
@@ -325,7 +345,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
             } catch {
                 if Task.isCancelled { throw CancellationError() }
                 try? FileManager.default.removeItem(at: destination)
-                progress(0)
+                progress(0.08)
                 status("正在切换单连接下载官方安装包…")
             }
         }
@@ -335,8 +355,8 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
     private func probeHead(url: URL, configuration: URLSessionConfiguration) async -> (URL, HTTPURLResponse, Int64)?
     {
         let copy = (configuration.copy() as? URLSessionConfiguration) ?? configuration
-        copy.timeoutIntervalForRequest = 12
-        copy.timeoutIntervalForResource = 15
+        copy.timeoutIntervalForRequest = 6
+        copy.timeoutIntervalForResource = 8
         let guardDelegate = RedirectGuard(allowHTTPSRedirects: allowHTTPSRedirects)
         let session = URLSession(configuration: copy, delegate: guardDelegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
@@ -365,6 +385,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         defer { Darwin.close(fd) }
         guard Darwin.ftruncate(fd, off_t(total)) == 0 else { throw Problem("Cannot size download target") }
         let tracker = RangeProgressTracker(total: total, chunks: ranges.count, progress: progress, status: status)
+        status("正在建立 \(ranges.count) 路并发下载连接…")
         try await withThrowingTaskGroup(of: Void.self) { group in
             for (index, (start, end)) in ranges.enumerated() {
                 let length = end - start + 1
@@ -409,6 +430,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
 
     private func downloadSingle(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
         resetSingleState()
+        status("正在连接下载服务器…")
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await withTaskCancellationHandler {
@@ -485,10 +507,10 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         if fraction >= 0 {
             let expectedText = ByteCountFormatter.string(
                 fromByteCount: totalBytesExpectedToWrite, countStyle: .file)
-            progress(fraction * 0.85)
+            progress(0.08 + fraction * 0.77)
             status("正在下载官方安装包 · \(writtenText) / \(expectedText)\(suffix)")
         } else {
-            progress(0)
+            progress(0.08)
             status("正在下载官方安装包 · 已下载 \(writtenText)\(suffix)")
         }
     }
@@ -634,7 +656,11 @@ package enum Installer {
         let lock = try home.lock("installer")
         defer { lock.unlock() }
         let direct = allowSignedDirect && !f.canStage && f.upgradeMethod == .signedDirect
+        progress(0.02)
+        status("正在核对本机应用与签名状态…")
         _ = try checkTarget(f.app, allowSignedDirect: direct)
+        progress(0.05)
+        status("正在向官方源二次确认版本信息…")
         let r = try await fresh(f, home, allowSignedDirect: direct)
         guard let u = URL(string: r.url), ["zip", "dmg"].contains(u.pathExtension.lowercased()), HTTP.permitted(u)
         else { throw Problem("Unsupported package format") }
@@ -642,10 +668,13 @@ package enum Installer {
         let config = try home.settings()
         if let old = try read(db).first(where: {
             $0.app.path == f.id && $0.state == "staged" && $0.replacement.version == r.version
+                && (r.build.isEmpty || $0.replacement.build == r.build)
                 && $0.app.identity == f.app.identity
         }),
             let path = try? checkedPath(old, home), Scanner.inspect(path)?.identity == old.replacement.identity
         {
+            progress(1.0)
+            status("已复用本地核验缓存")
             return old
         }
         let free =
@@ -674,6 +703,7 @@ package enum Installer {
                 if !keep { try? fm.removeItem(at: directory) }
             }
         }
+        progress(0.08)
         status("正在连接官方下载源…")
         let dlConfig = try HTTP.configuration(config, download: true)
         let downloader = PackageDownloader(
@@ -738,11 +768,17 @@ package enum Installer {
         }
         return size
     }
-    package static func apply(_ id: String, _ home: Home, release: Finding? = nil, restore: Bool = false)
+    package static func apply(
+        _ id: String, _ home: Home, release: Finding? = nil, restore: Bool = false,
+        progress: @escaping @Sendable (Double) -> Void = { _ in },
+        status: @escaping @Sendable (String) -> Void = { _ in }
+    )
         async throws
     {
         let lock = try home.lock("installer")
         defer { lock.unlock() }
+        progress(0.08)
+        status(restore ? "正在核对旧版备份与目标路径…" : "正在校验本机应用路径与权限…")
         let db = try Store(home)
         guard var b = try read(db).first(where: { $0.id == id }), b.state == (restore ? "installed" : "staged")
         else { throw Problem("No verified backup") }
@@ -754,6 +790,8 @@ package enum Installer {
         let direct = targetApp.owner != .independent
         let target = try checkTarget(targetApp, allowSignedDirect: direct)
         if !restore {
+            progress(0.20)
+            status("正在向官方源复核安装包版本…")
             guard let release, release.app.identity == b.app.identity, release.id == b.app.path,
                 let version = release.release,
                 direct
@@ -763,6 +801,8 @@ package enum Installer {
             else { throw Problem("Recheck target") }
             _ = try await fresh(release, home, allowSignedDirect: direct)
         }
+        progress(0.36)
+        status("正在检查暂存应用包完整性…")
         let allowedOwners: [Owner] = direct ? [.independent, .vendor, .helper] : [.independent]
         guard let verified = Scanner.inspect(staged), verified.identity == incoming.identity,
             verified.version == incoming.version,
@@ -770,26 +810,35 @@ package enum Installer {
         else { throw Problem("Staged package changed") }
         try Verification.identity(targetApp, verified)
         try Verification.inspectTree(staged)
+        progress(0.54)
+        status("正在核验 Apple 签名与公证…")
         try Verification.verify(target, staged)
         try stopped(targetApp)
         try Task.checkCancellation()
+        progress(0.74)
+        status("正在准备旧版回滚备份…")
         b.state = restore ? "restoring" : "switching"
         b.bytes = try diskUsage(target)
         try save(b, db)
         _ = try checkTarget(targetApp, allowSignedDirect: direct)
         try stopped(targetApp)
+        progress(0.86)
+        status(restore ? "正在恢复旧版应用包并复核签名…" : "正在原子替换应用包并复核签名…")
         try Exchange.commit(target, staged) {
             guard Scanner.inspect(target)?.identity == incoming.identity,
                 Scanner.inspect(staged)?.identity == targetApp.identity
             else { throw Problem("Post-install identity mismatch") }
             try Verification.run("/usr/bin/codesign", ["--verify", "--strict", "--deep", target.path])
         }
+        progress(0.96)
+        status("正在写入版本历史与备份记录…")
         b.state = restore ? "restored" : "installed"
         b.when = Date()
         try db.transaction {
             try save(b, db)
             try db.event(b.app, restore ? "restore" : "install", targetApp.version + " → " + incoming.version)
         }
+        progress(1.0)
     }
     static func caskVersion(fromJSON data: Data) -> String? {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -904,12 +953,14 @@ package enum Installer {
             try await runSubprocess(
                 exe: brew, args: ["upgrade", "--cask", "--greedy", cask], env: subprocessEnv(autoUpdate: false),
                 summary: "brew upgrade --cask --greedy " + cask, status: status)
+            status("正在验证更新后的本机版本…")
             var after = Scanner.inspect(appURL, brew: Scanner.brewApps())
             func changed(_ app: App?) -> Bool {
                 guard let app else { return false }
                 return app.version != f.app.version || app.build != f.app.build
             }
             if !changed(after) {
+                status("正在核对 Homebrew 最新配方版本…")
                 var formulaVer = await queryCaskVersion(brew: brew, cask: cask)
                 if formulaVer == nil || formulaVer?.compared(to: f.app.version) != .orderedDescending {
                     try await runSubprocess(
