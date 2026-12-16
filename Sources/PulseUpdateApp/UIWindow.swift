@@ -82,9 +82,6 @@ struct Dashboard: View {
                     }
                     .clipped()
                     .zIndex(1)
-
-                    footer
-                        .zIndex(10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(c.canvas)
@@ -126,7 +123,7 @@ struct Dashboard: View {
                 )
                 .shadow(color: Color.black.opacity(c.dark ? 0.45 : 0.14), radius: 12, y: 4)
                 .foregroundStyle(c.text)
-                .padding(.bottom, 46)
+                .padding(.bottom, 20)
                 .allowsHitTesting(!m.toastActionTitle.isEmpty)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
@@ -484,102 +481,6 @@ struct Dashboard: View {
             ActivityProgressBar(ink: c, value: progressValue, tint: tint, height: 2.5, rounded: false)
         }
         .overlay(alignment: .bottom) { Rectangle().fill(c.line).frame(height: 1) }
-    }
-
-    // MARK: - Bottom Status Bar
-
-    private var footer: some View {
-        HStack(spacing: 10) {
-            if m.installing {
-                PulseSpinner(color: c.verified, size: 11.5, lineWidth: 1.7)
-                Text(
-                    m.installingStatus.isEmpty
-                        ? m.t("正在安装 \(m.installingName)…", "Installing \(m.installingName)…")
-                        : m.installingStatus
-                )
-                .foregroundStyle(c.verified)
-                .lineLimit(1)
-            } else if m.quittingAppId != nil {
-                PulseSpinner(color: c.accent, size: 11.5, lineWidth: 1.7)
-                Text(m.t("正在等待 \(m.quittingAppName) 退出…", "Waiting for \(m.quittingAppName) to quit…"))
-                    .foregroundStyle(c.accentText)
-                    .lineLimit(1)
-            } else if m.active != nil {
-                PulseSpinner(color: c.accent, size: 11.5, lineWidth: 1.7)
-                Text(
-                    m.activeStatus.isEmpty
-                        ? m.t("正在更新 \(m.activeAppName)…", "Updating \(m.activeAppName)…")
-                        : m.activeStatus
-                )
-                .foregroundStyle(c.accentText)
-                .lineLimit(1)
-            } else if m.busy {
-                PulseSpinner(color: c.accent, size: 11.5, lineWidth: 1.7)
-                Text(
-                    (m.scanStatus.isEmpty ? m.t("正在检查官方来源…", "Checking official sources…") : m.scanStatus)
-                        + (m.scanTotal > 1 ? " (\(m.scanCompleted)/\(m.scanTotal))" : "")
-                )
-                .monospacedDigit()
-                .foregroundStyle(c.accentText)
-                .lineLimit(1)
-            } else {
-                Text(m.t("已识别 \(m.apps.count) 个应用", "\(m.apps.count) apps"))
-                    .monospacedDigit()
-                    .foregroundStyle(c.tertiary)
-                if !m.issues.isEmpty {
-                    Text("·").foregroundStyle(c.tertiary.opacity(0.6))
-                    Button {
-                        m.go(.sources)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(c.warning)
-                                .frame(width: 5.5, height: 5.5)
-                            Text(m.t("\(m.issues.count) 项来源待查", "\(m.issues.count) source notices"))
-                                .foregroundStyle(c.secondary)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Spacer()
-
-            if m.config.privacy {
-                HStack(spacing: 4) {
-                    Image(systemName: "eye.slash")
-                        .font(.system(size: 11))
-                    Text(m.t("隐私模式", "Privacy"))
-                }
-                .foregroundStyle(c.secondary)
-            }
-
-            Button {
-                m.change { $0.focus.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: m.config.focus ? "moon.fill" : "moon")
-                        .font(.system(size: 11, weight: .medium))
-                    Text(m.config.focus ? m.t("仅提醒星标", "Starred only") : m.t("专注模式", "Focus"))
-                        .font(.system(size: 11.5, weight: .medium))
-                }
-                .foregroundStyle(m.config.focus ? c.accentText : c.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    m.config.focus ? c.accentSoft : .clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                )
-            }
-            .buttonStyle(.plain)
-        }
-        .font(.system(size: 11.5))
-        .foregroundStyle(c.secondary)
-        .padding(.horizontal, 20)
-        .frame(height: 33)
-        .background(c.surface)
-        .overlay(alignment: .top) { Rectangle().fill(c.line).frame(height: 1) }
-        .clipped()
     }
 
     // MARK: - List View
