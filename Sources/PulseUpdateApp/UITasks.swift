@@ -195,8 +195,9 @@ extension Desk {
                         paused.contains(f.id)
                         ? t("已暂停，继续时重新下载", "Paused. Resume restarts download.") : t("已取消", "Cancelled")
                 } else {
-                    outcomes[f.id] = error.localizedDescription
-                    message(t("\(f.app.name) 更新失败：\(error.localizedDescription)", "\(f.app.name) update failed"))
+                    let detail = describe(error)
+                    outcomes[f.id] = detail
+                    message(t("\(f.app.name) 更新失败：\(detail)", "\(f.app.name) update failed: \(detail)"))
                 }
             }
         }
@@ -496,6 +497,8 @@ struct TaskList: View {
         let c = m.ink
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
             .filter { $0.bundleURL?.path == b.app.path }
+        let matchedFinding = m.apps.first(where: { $0.id == b.app.path })
+        let isStaleStaged = b.state == "staged" && matchedFinding.map { !b.matchesStaged($0) } == true
         let badge = backupStateBadge(b.state)
         let isInstallingThis = m.installingBackupId == b.id
         let isQuittingThis = m.quittingAppId == b.app.path && b.state == "staged"
@@ -503,7 +506,7 @@ struct TaskList: View {
 
         return SurfaceCard(ink: c, padding: 14) {
             HStack(alignment: .center, spacing: 12) {
-                if let match = m.apps.first(where: { $0.id == b.app.path }) {
+                if let match = matchedFinding {
                     CleanAppIcon(f: match, size: 36)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -523,6 +526,13 @@ struct TaskList: View {
                                 text: m.t("正在退出应用", "Quitting app"),
                                 foreground: c.accentText,
                                 background: c.accentSoft,
+                                dot: true
+                            )
+                        } else if isStaleStaged {
+                            SemanticPill(
+                                text: m.t("暂存包已过期", "Staged package outdated"),
+                                foreground: c.warning,
+                                background: c.warningSoft,
                                 dot: true
                             )
                         } else {
@@ -581,21 +591,43 @@ struct TaskList: View {
 
             HStack(spacing: 8) {
                 if b.state == "staged" {
-                    PulseButton(
-                        ink: c,
-                        title: isInstallingThis
-                            ? m.t("安装中…", "Installing…")
-                            : (isQuittingThis
-                                ? m.t("退出中…", "Quitting…")
-                                : (running.isEmpty ? m.t("立即安装", "Install now") : m.t("退出并安装", "Quit & install"))),
-                        icon: "checkmark.circle.fill",
-                        kind: .ready,
-                        size: .small,
-                        disabled: (m.installing && !isInstallingThis) || m.active != nil
-                            || (m.quittingAppId != nil && !isQuittingThis),
-                        loading: isInstallingThis || isQuittingThis
-                    ) {
-                        m.requestInstall(b)
+                    if isStaleStaged {
+                        if let match = matchedFinding, match.upgradeMethod.isLocalInstall {
+                            PulseButton(
+                                ink: c,
+                                title: m.t("重新下载新版", "Download latest"),
+                                icon: "arrow.down.circle",
+                                kind: .subtle,
+                                size: .small,
+                                disabled: m.installing || m.active != nil || m.quittingAppId != nil
+                            ) {
+                                m.startUpgrade(match)
+                            }
+                        }
+                        if let latest = matchedFinding?.release?.version, !latest.isEmpty {
+                            Text(m.t("官方已发布 \(latest)", "Latest is \(latest)"))
+                                .font(.system(size: 12))
+                                .monospacedDigit()
+                                .foregroundStyle(c.secondary)
+                        }
+                    } else {
+                        PulseButton(
+                            ink: c,
+                            title: isInstallingThis
+                                ? m.t("安装中…", "Installing…")
+                                : (isQuittingThis
+                                    ? m.t("退出中…", "Quitting…")
+                                    : (running.isEmpty
+                                        ? m.t("立即安装", "Install now") : m.t("退出并安装", "Quit & install"))),
+                            icon: "checkmark.circle.fill",
+                            kind: .ready,
+                            size: .small,
+                            disabled: (m.installing && !isInstallingThis) || m.active != nil
+                                || (m.quittingAppId != nil && !isQuittingThis),
+                            loading: isInstallingThis || isQuittingThis
+                        ) {
+                            m.requestInstall(b)
+                        }
                     }
                 } else if b.state == "installed" {
                     if running.isEmpty {

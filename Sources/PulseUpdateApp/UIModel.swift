@@ -282,10 +282,89 @@ enum Page: String, CaseIterable {
         toastAction = nil
         action?()
     }
+    func describe(_ e: Error) -> String {
+        let raw = e.localizedDescription
+        let table: [String: (String, String)] = [
+            "Recheck target": (
+                "已暂存的安装包已过期或本机应用状态已变化，请重新点击「检查更新」并下载最新版本。",
+                "The staged package is outdated or the target app changed. Check for updates and download again."
+            ),
+            "Release changed. Check again.": (
+                "官方刚刚更新了版本清单，请重新点击「检查更新」后再下载。",
+                "The publisher updated the release manifest. Check for updates and try again."
+            ),
+            "Quit the app first": (
+                "目标应用仍在运行，请先完全退出后再点击安装。",
+                "The target app is still running. Quit it completely and try again."
+            ),
+            "Target changed, managed or not writable": (
+                "目标应用已变化、受组织策略管理，或当前目录缺少写入权限，无法自动替换。",
+                "The target app changed, is managed by policy, or is not writable."
+            ),
+            "Staged package changed": (
+                "本地暂存安装包已变更或损坏，请清理后重新下载。",
+                "The staged package changed or is corrupted. Remove it and download again."
+            ),
+            "Not enough free space for staging": (
+                "磁盘可用空间不足，请预留足够空间后重试。",
+                "Not enough free disk space to stage this update."
+            ),
+            "Incomplete download": (
+                "安装包下载不完整，请检查网络连接后重试。",
+                "The package download was incomplete. Check your connection and retry."
+            ),
+            "Unsupported package format": (
+                "官方下载地址不是受支持的 DMG 或 ZIP 安装包格式。",
+                "The official download URL is not a supported DMG or ZIP package."
+            ),
+            "Official channel only": (
+                "该应用当前不满足官方可信直装条件，请前往官网或对应渠道更新。",
+                "This app cannot be updated locally via the verified official channel."
+            ),
+            "No verified backup": (
+                "未找到对应的已核验暂存包或回滚备份。",
+                "No matching verified package or rollback backup was found."
+            ),
+            "Designated requirement mismatch": (
+                "新旧应用的代码签名要求不一致，已中止替换以保护本机应用。",
+                "Code-signing designated requirement mismatch. Swap aborted for safety."
+            ),
+            "Signing identity or CPU mismatch": (
+                "新旧应用的签名团队标识或芯片架构不匹配，已中止替换。",
+                "Signing Team ID or CPU architecture mismatch. Swap aborted for safety."
+            ),
+            "SHA-256 mismatch": (
+                "安装包 SHA-256 校验和不匹配，已拒绝安装。",
+                "Package SHA-256 checksum mismatch. Installation rejected."
+            ),
+            "SHA-512 mismatch": (
+                "安装包 SHA-512 校验和不匹配，已拒绝安装。",
+                "Package SHA-512 checksum mismatch. Installation rejected."
+            ),
+            "Ed25519 mismatch": (
+                "安装包 Ed25519 签名校验未通过，已拒绝安装。",
+                "Package Ed25519 signature verification failed. Installation rejected."
+            ),
+            "Backup changed": (
+                "本地备份文件已被外部修改，已取消清理以防误删。",
+                "The backup bundle was modified externally. Cleanup cancelled."
+            ),
+        ]
+        if let mapped = table[raw] {
+            return t(mapped.0, mapped.1)
+        }
+        if raw.hasPrefix("Atomic exchange unavailable") {
+            return t(
+                "当前文件系统不支持原子替换应用包，请手动通过官网更新。",
+                "Atomic bundle swap is unavailable on this volume. Update manually."
+            )
+        }
+        return raw
+    }
     func fail(_ e: Error) {
         alertActionTitle = ""
         alertActionURL = nil
-        alert = e.localizedDescription
+        alert = describe(e)
     }
     func prompt(_ message: String, actionTitle: String = "", url: String = "") {
         alertActionTitle = actionTitle
