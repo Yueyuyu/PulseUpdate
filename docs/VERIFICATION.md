@@ -7,7 +7,7 @@
 | 项目 | 证据 | 结果 |
 |---|---|---|
 | 格式与静态检查 | `xcrun swift-format lint --recursive --strict Package.swift Sources Tests` | 通过 |
-| Swift 测试 | `./scripts/test.sh` | 25 组通过。除既有版本、通道、缓存隔离、直链解析、公证签名、交换恢复、专注清单与 Monorepo 标签等 24 组外，新增子进程系统/自定义代理环境桥接（HTTP/HTTPS/SOCKS 与 `no_proxy` 规则）、GitHub 来源识别与 `owner/repo` 提取、开源未公证应用 `.downloadInstaller` 路由及 `uv` 官方自更新 `.selfUpdateCLI` 路由校验 |
+| Swift 测试 | `./scripts/test.sh` | 25 组通过。除既有版本、通道、缓存隔离、直链解析、公证签名、交换恢复、专注清单与 Monorepo 标签等 24 组外，新增子进程系统/自定义代理环境桥接（HTTP/HTTPS/SOCKS 与 `no_proxy` 规则）、GitHub 官方资产 `sha256` 摘要解析、官方发布页直装 `.officialDirect` 来源与重定向白名单（含跨仓库/第三方镜像/伪造来源/签名降级阻断校验）及 `uv` 官方自更新 `.selfUpdateCLI` 路由校验 |
 | CLI | `./scripts/self_test.sh --online` | 扫描、单独订阅、导出与导入、历史、巡检、实时检查、watch 单次运行、Notion 升级预演通过 |
 | 窗口 | 真实后台窗口 1080×740（三栏）和 840×620（单栏） | 生成并目视复核浅色、深色、中英文页面（30 组常规、定制弹窗与实时进度状态截图 + 自检元数据校验），覆盖自定义本地安装确认弹窗（浅/深色）、恢复旧包确认、删除备份确认、需要处理提示弹窗，以及检查更新/安装替换实时进度横幅与行内高对比度加载环 |
 | 真实操作 | 独立隔离 `--background-test` 窗口 + 后台辅助功能点击 | 后台无抢焦点实测「点击『检查更新』→ 立即展示顶部实时进度横幅（含当前核对应用与计数如 `8 / 41`、`11 / 41`）及页头『停止检查』→ 点击『停止检查』即时恢复并弹出『已停止检查』提示」全闭环通过 |
@@ -32,7 +32,7 @@
 | 腾讯会议 | 3.50.0 · 440 | 3.50.0 · 440 | 主版本及构建一致 |
 | WPS Global | 12.1.29697 | 未知 | 识别 .global 变体，引导官网 |
 | VS Code | 1.149.0 | 1.150.0 | 官方可核验包，支持应用内一键下载核验与替换 |
-| FlClash | 0.9.5 | 0.9.5 | GitHub 开源未公证应用，禁止静默替换，支持行内走代理下载官方安装包至「下载」并定位访达 |
+| FlClash | 0.9.5 | 0.9.5 | GitHub 官方开源直装，核验官方发布页来源、资产重定向白名单、GitHub SHA-256、Bundle ID 与包完整性后支持应用内自动备份并原子替换 |
 | DBX | 0.6.81 | 0.6.81 | Homebrew Cask，已实机验证通过 `--greedy`/`reinstall` 回退完成更新 |
 | Keynote / Numbers / Pages Creator Studio | 15.3 | 16.0 | 适配 Universal Purchase（`kind: software` + `MacDesktop`），引导 Mac App Store 更新 |
 

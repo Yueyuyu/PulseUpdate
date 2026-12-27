@@ -230,6 +230,24 @@ enum Verification {
             !a.identity.isEmpty, !b.identity.isEmpty, a.arch.contains(Host.arch), b.arch.contains(Host.arch)
         else { throw Problem("Signing identity or CPU mismatch") }
     }
+    static func identityOfficial(_ a: App, _ b: App, restoring: Bool = false) throws {
+        guard restoring || a.team.isEmpty, a.bundle == b.bundle,
+            !a.identity.isEmpty, !b.identity.isEmpty,
+            b.arch.contains(Host.arch) || (!a.arch.isEmpty && b.arch == a.arch)
+        else { throw Problem("Bundle identifier or CPU mismatch") }
+    }
+    static func verifyOfficialBundle(_ url: URL) throws {
+        let (status, output) = try execute(
+            "/usr/bin/codesign", ["--verify", "--deep", "--strict", url.path], mergeOutput: false)
+        if status == 0 { return }
+        if output.contains("code object is not signed at all") { return }
+        if isFinderDetritusError(output) {
+            let (relaxed, relaxedOut) = try execute(
+                "/usr/bin/codesign", ["--verify", "--deep", url.path], mergeOutput: false)
+            if relaxed == 0 || relaxedOut.contains("code object is not signed at all") { return }
+        }
+        throw formatToolError("/usr/bin/codesign", output)
+    }
     static func verify(_ origin: URL, _ destination: URL, allowDestinationDetritus: Bool = false) throws {
         var old: SecStaticCode?
         var new: SecStaticCode?

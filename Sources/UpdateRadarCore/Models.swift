@@ -230,33 +230,32 @@ package struct Release: Codable, Sendable {
 package enum UpgradeMethod: Equatable, Sendable {
     case verifiedPackage
     case signedDirect
+    case officialDirect
     case homebrewCask(String)
     case homebrewFormula(String)
     case npmGlobal(String)
     case selfUpdateCLI(String)
     case masCLI(String)
-    case downloadInstaller
     case appStore
     case manual
 
     package var isLocalInstall: Bool {
         switch self {
-        case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .selfUpdateCLI, .masCLI:
+        case .verifiedPackage, .signedDirect, .officialDirect, .homebrewCask, .homebrewFormula, .npmGlobal,
+            .selfUpdateCLI, .masCLI:
             true
-        case .downloadInstaller, .appStore, .manual: false
+        case .appStore, .manual: false
         }
     }
 
     package var isPackageDownload: Bool {
         switch self {
-        case .verifiedPackage, .signedDirect: true
+        case .verifiedPackage, .signedDirect, .officialDirect: true
         default: false
         }
     }
 
-    package var isDownloadOnly: Bool { self == .downloadInstaller }
-
-    package var canEnqueue: Bool { isLocalInstall || isDownloadOnly }
+    package var canEnqueue: Bool { isLocalInstall }
 }
 package struct Evidence: Codable, Sendable {
     package var origin: String, host: String, code: String, version = "", detail = ""
@@ -331,11 +330,16 @@ package struct Finding: Codable, Identifiable, Sendable {
         {
             return .signedDirect
         }
-        if [.unknown, .independent, .vendor, .helper, .brew, .subscription].contains(app.owner),
-            let u = URL(string: r.url), HTTP.permitted(u),
-            ["dmg", "zip"].contains(u.pathExtension.lowercased())
+        if app.owner == .unknown, app.team.isEmpty, app.bundle != Catalog.own,
+            let recipe = Catalog.builtins[app.bundle],
+            let u = URL(string: r.url),
+            Catalog.officialDownloadAllowed(url: u, sources: sources, recipe: recipe),
+            Scanner.roots.contains(where: {
+                URL(fileURLWithPath: app.path).standardizedFileURL.deletingLastPathComponent().path
+                    == $0.standardizedFileURL.path
+            })
         {
-            return .downloadInstaller
+            return .officialDirect
         }
         return .manual
     }

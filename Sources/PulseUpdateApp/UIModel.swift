@@ -216,12 +216,11 @@ enum Page: String, CaseIterable {
         switch f.upgradeMethod {
         case .verifiedPackage: t("官方核验包", "Verified")
         case .signedDirect: t("官方直装", "Direct")
+        case .officialDirect: f.isFromGitHub ? t("官方开源直装", "Official OSS") : t("官方直装", "Direct")
         case .homebrewCask, .homebrewFormula: "Homebrew"
         case .npmGlobal: "npm"
         case .selfUpdateCLI: t("官方自更新", "Self-update")
         case .masCLI: "App Store (mas)"
-        case .downloadInstaller:
-            f.isFromGitHub ? t("开源未公证 · 可直下", "Open-source · Download") : t("官网安装包", "Installer")
         case .appStore: "App Store"
         case .manual: channelLabel(f)
         }
@@ -386,6 +385,18 @@ enum Page: String, CaseIterable {
             return t(
                 "下载连接被中断（TLS/网络重置），请切换代理节点或点击重试。",
                 "Download connection was reset. Switch proxy node or retry."
+            )
+        }
+        if raw.contains("Unverified download origin blocked") {
+            return t(
+                "已阻断：下载链接或重定向目标不在官方发布页白名单内，为安全已停止自动安装。",
+                "Blocked: download link or redirect is not on the official release allowlist."
+            )
+        }
+        if raw.contains("Bundle identifier or CPU mismatch") {
+            return t(
+                "已阻断：安装包内的 Bundle ID、签名降级保护或 CPU 架构与本机不匹配。",
+                "Blocked: bundle identifier, signing downgrade check, or CPU architecture mismatch."
             )
         }
         if raw.contains("Download failed for") {

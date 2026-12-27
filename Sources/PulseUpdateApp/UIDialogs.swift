@@ -123,12 +123,15 @@ struct InstallConfirmModal: View {
                         .foregroundStyle(c.text)
 
                     HStack(spacing: 7) {
+                        let isSigned = !backup.replacement.team.isEmpty
                         Text(backup.app.name)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(c.secondary)
                             .lineLimit(1)
                         SemanticPill(
-                            text: m.t("签名与公证已核验", "Verified & notarized"),
+                            text: isSigned
+                                ? m.t("签名与公证已核验", "Verified & notarized")
+                                : m.t("官方发布源已核验", "Official release verified"),
                             foreground: c.verified,
                             background: c.verifiedSoft,
                             dot: true
@@ -228,12 +231,18 @@ struct InstallConfirmModal: View {
 
             // Scannable safety checklist
             VStack(alignment: .leading, spacing: 8) {
+                let isSigned = !backup.replacement.team.isEmpty
                 modalFact(
                     icon: "checkmark.shield.fill",
                     tint: c.verified,
-                    text: m.t(
-                        "已通过官方签名、Team ID 与 Apple 公证核验",
-                        "Passed official signature, Team ID & Apple notarization checks")
+                    text: isSigned
+                        ? m.t(
+                            "已通过官方签名、Team ID 与 Apple 公证核验",
+                            "Passed official signature, Team ID & Apple notarization checks")
+                        : m.t(
+                            "已核验官方发布页来源、SHA-256 摘要、Bundle ID 与系统架构（无 Apple 公证）",
+                            "Verified official release origin, SHA-256 digest, Bundle ID & CPU architecture (unsigned)"
+                        )
                 )
                 modalFact(
                     icon: "arrow.uturn.backward.circle.fill",

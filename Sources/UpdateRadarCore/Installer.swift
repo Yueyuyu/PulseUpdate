@@ -79,12 +79,16 @@ private func writeAll(fd: Int32, data: Data, at offset: Int64) throws {
 
 private final class RedirectGuard: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     let allowHTTPSRedirects: Bool
-    init(allowHTTPSRedirects: Bool) { self.allowHTTPSRedirects = allowHTTPSRedirects }
+    let redirectValidator: (@Sendable (URL) -> Bool)?
+    init(allowHTTPSRedirects: Bool, redirectValidator: (@Sendable (URL) -> Bool)? = nil) {
+        self.allowHTTPSRedirects = allowHTTPSRedirects
+        self.redirectValidator = redirectValidator
+    }
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        if allowHTTPSRedirects, let next = request.url, HTTP.permitted(next) {
+        if allowHTTPSRedirects, let next = request.url, redirectValidator?(next) ?? HTTP.permitted(next) {
             completionHandler(request)
         } else {
             completionHandler(nil)
@@ -158,6 +162,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
     private let startOffset: Int64
     private let expectedLength: Int64
     private let allowHTTPSRedirects: Bool
+    private let redirectValidator: (@Sendable (URL) -> Bool)?
     private let expectedURL: URL
     private let tracker: RangeProgressTracker
     private var continuation: CheckedContinuation<Void, Error>?
@@ -172,6 +177,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
         startOffset: Int64,
         expectedLength: Int64,
         allowHTTPSRedirects: Bool,
+        redirectValidator: (@Sendable (URL) -> Bool)? = nil,
         expectedURL: URL,
         tracker: RangeProgressTracker
     ) {
@@ -180,6 +186,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
         self.startOffset = startOffset
         self.expectedLength = expectedLength
         self.allowHTTPSRedirects = allowHTTPSRedirects
+        self.redirectValidator = redirectValidator
         self.expectedURL = expectedURL
         self.tracker = tracker
     }
@@ -227,7 +234,7 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        if allowHTTPSRedirects, let next = request.url, HTTP.permitted(next) {
+        if allowHTTPSRedirects, let next = request.url, redirectValidator?(next) ?? HTTP.permitted(next) {
             completionHandler(request)
         } else {
             completionHandler(nil)
@@ -239,7 +246,9 @@ private final class RangeChunkWorker: NSObject, URLSessionDataDelegate, @uncheck
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
         guard let http = response as? HTTPURLResponse, http.statusCode == 206,
-            let finalURL = http.url, allowHTTPSRedirects ? HTTP.permitted(finalURL) : finalURL == expectedURL
+            let finalURL = http.url,
+            allowHTTPSRedirects
+                ? (redirectValidator?(finalURL) ?? HTTP.permitted(finalURL)) : finalURL == expectedURL
         else {
             lock.lock()
             writeError = Problem("Range response unsupported")
@@ -312,6 +321,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
     private let lock = NSLock()
     private let destination: URL
     private let allowHTTPSRedirects: Bool
+    private let redirectValidator: (@Sendable (URL) -> Bool)?
     private let progress: @Sendable (Double) -> Void
     private let status: @Sendable (String) -> Void
     private var continuation: CheckedContinuation<URLResponse, Error>?
@@ -326,11 +336,13 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
     init(
         destination: URL,
         allowHTTPSRedirects: Bool,
+        redirectValidator: (@Sendable (URL) -> Bool)? = nil,
         progress: @escaping @Sendable (Double) -> Void,
         status: @escaping @Sendable (String) -> Void
     ) {
         self.destination = destination
         self.allowHTTPSRedirects = allowHTTPSRedirects
+        self.redirectValidator = redirectValidator
         self.progress = progress
         self.status = status
     }
@@ -358,7 +370,8 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         let copy = (configuration.copy() as? URLSessionConfiguration) ?? configuration
         copy.timeoutIntervalForRequest = 6
         copy.timeoutIntervalForResource = 8
-        let guardDelegate = RedirectGuard(allowHTTPSRedirects: allowHTTPSRedirects)
+        let guardDelegate = RedirectGuard(
+            allowHTTPSRedirects: allowHTTPSRedirects, redirectValidator: redirectValidator)
         let session = URLSession(configuration: copy, delegate: guardDelegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var req = URLRequest(url: url)
@@ -367,7 +380,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
             let http = response as? HTTPURLResponse,
             http.statusCode == 200,
             let finalURL = http.url,
-            allowHTTPSRedirects ? HTTP.permitted(finalURL) : finalURL == url
+            allowHTTPSRedirects ? (redirectValidator?(finalURL) ?? HTTP.permitted(finalURL)) : finalURL == url
         else { return nil }
         let acceptRanges = (http.value(forHTTPHeaderField: "Accept-Ranges") ?? "").lowercased()
         let total = http.expectedContentLength
@@ -399,7 +412,9 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
                         }
                         let worker = RangeChunkWorker(
                             chunkIndex: index, fd: fd, startOffset: start, expectedLength: length,
-                            allowHTTPSRedirects: self.allowHTTPSRedirects, expectedURL: finalURL, tracker: tracker)
+                            allowHTTPSRedirects: self.allowHTTPSRedirects,
+                            redirectValidator: self.redirectValidator,
+                            expectedURL: finalURL, tracker: tracker)
                         do {
                             try await worker.run(url: finalURL, configuration: configuration)
                             return
@@ -517,7 +532,7 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
-        if allowHTTPSRedirects, let next = request.url, HTTP.permitted(next) {
+        if allowHTTPSRedirects, let next = request.url, redirectValidator?(next) ?? HTTP.permitted(next) {
             completionHandler(request)
         } else {
             completionHandler(nil)
@@ -632,20 +647,43 @@ package enum Installer {
         }
         return nil
     }
-    static func checkTarget(_ app: App, allowSignedDirect: Bool = false) throws -> URL {
+    enum DirectMode {
+        case strict
+        case signedDirect
+        case officialDirect
+    }
+    static func checkTarget(_ app: App, mode: DirectMode = .strict, restoring: Bool = false) throws -> URL {
         let url = URL(fileURLWithPath: app.path).standardizedFileURL
         let root = url.deletingLastPathComponent()
-        let allowedOwners: [Owner] = allowSignedDirect ? [.independent, .vendor, .helper] : [.independent]
+        let allowedOwners: [Owner] =
+            switch mode {
+            case .strict: [.independent]
+            case .signedDirect: [.independent, .vendor, .helper]
+            case .officialDirect: restoring ? [.unknown, .independent, .vendor, .helper] : [.unknown]
+            }
         guard Scanner.roots.contains(where: { $0.standardizedFileURL.path == root.path }),
             url.pathExtension == "app", url.resolvingSymlinksInPath().path == url.path,
             allowedOwners.contains(app.owner),
             !fm.fileExists(atPath: "/var/db/ConfigurationProfiles/Settings/.cloudConfigRecordFound"),
             let current = Scanner.inspect(url, brew: Scanner.brewApps()), current.identity == app.identity,
             allowedOwners.contains(current.owner), current.version == app.version, current.build == app.build,
-            !current.team.isEmpty, current.team == app.team, current.bundle == app.bundle,
-            allowSignedDirect || Catalog.identities[app.bundle] == app.team,
+            current.bundle == app.bundle,
             fm.isWritableFile(atPath: root.path)
         else { throw Problem("Target changed, managed or not writable") }
+        switch mode {
+        case .strict:
+            guard !current.team.isEmpty, current.team == app.team, Catalog.identities[app.bundle] == app.team else {
+                throw Problem("Target changed, managed or not writable")
+            }
+        case .signedDirect:
+            guard !current.team.isEmpty, current.team == app.team else {
+                throw Problem("Target changed, managed or not writable")
+            }
+        case .officialDirect:
+            guard app.bundle != Catalog.own, Catalog.builtins[app.bundle] != nil,
+                restoring || (app.team.isEmpty && current.team.isEmpty)
+            else { throw Problem("Target changed, managed or not writable") }
+        }
         return url
     }
     static func stopped(_ a: App) throws {
@@ -653,19 +691,31 @@ package enum Installer {
             throw Problem("Quit the app first")
         }
     }
-    static func fresh(_ f: Finding, _ home: Home, allowSignedDirect: Bool = false) async throws -> Release {
+    static func fresh(_ f: Finding, _ home: Home, mode: DirectMode = .strict) async throws -> Release {
         let s = try home.settings()
         let p = s.policy(f.id)
-        guard !p.locked, !p.paused, f.canStage || (allowSignedDirect && f.upgradeMethod == .signedDirect),
+        func permitted(_ candidate: Finding) -> Bool {
+            switch mode {
+            case .strict: candidate.canStage
+            case .signedDirect: candidate.upgradeMethod == .signedDirect
+            case .officialDirect: candidate.upgradeMethod == .officialDirect
+            }
+        }
+        guard !p.locked, !p.paused, permitted(f),
             let expected = f.release,
             let standard = Catalog.recipe(f.app, s), !standard.source.isEmpty
         else { throw Problem("Official channel only") }
         let check = await Radar.inspect(f.app, s, Client(home, s), home, nil)
-        guard check.canStage || (allowSignedDirect && check.upgradeMethod == .signedDirect),
+        guard permitted(check),
             let r = check.release, expected.key == r.key, r.url == expected.url,
             r.sha256 == expected.sha256,
             r.sha512 == expected.sha512, r.ed == expected.ed
         else { throw Problem("Release changed. Check again.") }
+        if mode == .officialDirect {
+            guard let u = URL(string: r.url),
+                Catalog.officialDownloadAllowed(url: u, sources: check.sources, recipe: standard)
+            else { throw Problem("Unverified download origin blocked") }
+        }
         return r
     }
     static func checkedPath(_ b: Backup, _ home: Home) throws -> URL {
@@ -697,21 +747,44 @@ package enum Installer {
         return entries
     }
     package static func prepare(
-        _ f: Finding, _ home: Home, allowSignedDirect: Bool = false,
+        _ f: Finding, _ home: Home, allowSignedDirect: Bool = false, allowOfficialDirect: Bool = false,
         progress: @escaping @Sendable (Double) -> Void = { _ in },
         status: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws -> Backup {
         let lock = try home.lock("installer")
         defer { lock.unlock() }
-        let direct = allowSignedDirect && !f.canStage && f.upgradeMethod == .signedDirect
+        let mode: DirectMode =
+            if f.canStage {
+                .strict
+            } else if allowSignedDirect && f.upgradeMethod == .signedDirect {
+                .signedDirect
+            } else if allowOfficialDirect && f.upgradeMethod == .officialDirect {
+                .officialDirect
+            } else {
+                .strict
+            }
+        let direct = mode != .strict
         progress(0.02)
-        status("正在核对本机应用与签名状态…")
-        _ = try checkTarget(f.app, allowSignedDirect: direct)
+        status(mode == .officialDirect ? "正在核对本机应用与官方目录归属…" : "正在核对本机应用与签名状态…")
+        _ = try checkTarget(f.app, mode: mode)
         progress(0.05)
-        status("正在向官方源二次确认版本信息…")
-        let r = try await fresh(f, home, allowSignedDirect: direct)
+        status("正在向官方发布页二次确认版本与下载链接…")
+        let r = try await fresh(f, home, mode: mode)
         guard let u = URL(string: r.url), ["zip", "dmg"].contains(u.pathExtension.lowercased()), HTTP.permitted(u)
         else { throw Problem("Unsupported package format") }
+        let officialRecipe = Catalog.builtins[f.app.bundle]
+        let sources = f.sources
+        let redirectValidator: (@Sendable (URL) -> Bool)? =
+            mode == .officialDirect
+            ? { @Sendable next in
+                Catalog.officialRedirectAllowed(next, initial: u, sources: sources, recipe: officialRecipe)
+            }
+            : nil
+        if mode == .officialDirect {
+            guard Catalog.officialDownloadAllowed(url: u, sources: f.sources, recipe: officialRecipe) else {
+                throw Problem("Unverified download origin blocked")
+            }
+        }
         let db = try Store(home)
         let config = try home.settings()
         if let old = try read(db).first(where: {
@@ -755,10 +828,12 @@ package enum Installer {
         status("正在连接官方下载源…")
         let dlConfig = try HTTP.configuration(config, download: true)
         let downloader = PackageDownloader(
-            destination: archive, allowHTTPSRedirects: direct, progress: progress, status: status)
+            destination: archive, allowHTTPSRedirects: direct, redirectValidator: redirectValidator,
+            progress: progress, status: status)
         let response = try await downloader.download(url: u, configuration: dlConfig)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-            let finalURL = http.url, direct ? HTTP.permitted(finalURL) : finalURL == u,
+            let finalURL = http.url,
+            direct ? (redirectValidator?(finalURL) ?? HTTP.permitted(finalURL)) : finalURL == u,
             let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize,
             size > 0, size <= Verification.limit,
             response.expectedContentLength <= 0 || size == response.expectedContentLength
@@ -767,14 +842,19 @@ package enum Installer {
         let hasDigest = !r.sha256.isEmpty || !r.sha512.isEmpty || !r.ed.isEmpty
         if !direct || hasDigest {
             progress(0.88)
-            status("正在校验安装包摘要…")
+            status("正在校验官方安装包 SHA 摘要…")
             try Verification.hash(Data(contentsOf: archive, options: .mappedIfSafe), r, f.app.publicKey)
         }
         progress(0.91)
         status("正在解压并检查应用包结构…")
         try Verification.unpack(archive, work, target)
         try Task.checkCancellation()
-        let allowedOwners: [Owner] = direct ? [.independent, .vendor, .helper] : [.independent]
+        let allowedOwners: [Owner] =
+            switch mode {
+            case .strict: [.independent]
+            case .signedDirect: [.independent, .vendor, .helper]
+            case .officialDirect: [.unknown, .independent, .vendor, .helper]
+            }
         guard let candidate = Scanner.inspect(target) else {
             throw Problem("安装包内未找到有效的应用包")
         }
@@ -790,16 +870,27 @@ package enum Installer {
                 throw Problem("安装包版本（\(candidate.version)）与官方清单（\(r.version)）不一致")
             }
         }
-        guard let info = Scanner.plist(target.appendingPathComponent("Contents/Info.plist")),
-            let min = info["LSMinimumSystemVersion"] as? String
-        else { throw Problem("安装包缺少最低系统版本声明") }
-        guard [.orderedAscending, .orderedSame].contains(min.compared(to: Host.os)) else {
-            throw Problem("新版本需要 macOS \(min) 或更高系统")
+        guard let info = Scanner.plist(target.appendingPathComponent("Contents/Info.plist")) else {
+            throw Problem("安装包缺少有效 Info.plist")
+        }
+        if let min = info["LSMinimumSystemVersion"] as? String {
+            guard [.orderedAscending, .orderedSame].contains(min.compared(to: Host.os)) else {
+                throw Problem("新版本需要 macOS \(min) 或更高系统")
+            }
+        } else if mode != .officialDirect {
+            throw Problem("安装包缺少最低系统版本声明")
         }
         progress(0.96)
-        status("正在核验 Apple 签名与公证…")
-        try Verification.identity(f.app, candidate)
-        try Verification.verify(checkTarget(f.app, allowSignedDirect: direct), target)
+        if mode == .officialDirect {
+            status("正在核验 Bundle ID、架构与包完整性…")
+            try Verification.identityOfficial(f.app, candidate)
+            try Verification.verifyOfficialBundle(target)
+            _ = try checkTarget(f.app, mode: mode)
+        } else {
+            status("正在核验 Apple 签名与公证…")
+            try Verification.identity(f.app, candidate)
+            try Verification.verify(checkTarget(f.app, mode: mode), target)
+        }
         try Task.checkCancellation()
         let backup = Backup(
             id: id, app: f.app, replacement: candidate, when: Date(), bytes: try diskUsage(target), state: "staged")
@@ -836,8 +927,11 @@ package enum Installer {
         var targetApp = expected
         targetApp.path = b.app.path
         let incoming = restore ? b.app : b.replacement
-        let direct = targetApp.owner != .independent
-        let target = try checkTarget(targetApp, allowSignedDirect: direct)
+        let isOfficial = b.app.owner == .unknown && b.app.team.isEmpty
+        let mode: DirectMode =
+            isOfficial ? .officialDirect : (targetApp.owner != .independent ? .signedDirect : .strict)
+        let direct = mode != .strict
+        let target = try checkTarget(targetApp, mode: mode, restoring: restore)
         if !restore {
             progress(0.20)
             status("正在向官方源复核安装包版本…")
@@ -848,20 +942,33 @@ package enum Installer {
                     : (version.version == incoming.version
                         && (version.build.isEmpty || version.build == incoming.build))
             else { throw Problem("Recheck target") }
-            _ = try await fresh(release, home, allowSignedDirect: direct)
+            _ = try await fresh(release, home, mode: mode)
         }
         progress(0.36)
         status("正在检查暂存应用包完整性…")
-        let allowedOwners: [Owner] = direct ? [.independent, .vendor, .helper] : [.independent]
+        let allowedOwners: [Owner] =
+            switch mode {
+            case .strict: [.independent]
+            case .signedDirect: [.independent, .vendor, .helper]
+            case .officialDirect: [.unknown, .independent, .vendor, .helper]
+            }
         guard let verified = Scanner.inspect(staged), verified.identity == incoming.identity,
             verified.version == incoming.version,
             verified.build == incoming.build, allowedOwners.contains(verified.owner)
         else { throw Problem("Staged package changed") }
-        try Verification.identity(targetApp, verified)
-        try Verification.inspectTree(staged)
-        progress(0.54)
-        status("正在核验 Apple 签名与公证…")
-        try Verification.verify(target, staged, allowDestinationDetritus: restore)
+        if mode == .officialDirect {
+            try Verification.identityOfficial(targetApp, verified, restoring: restore)
+            try Verification.inspectTree(staged)
+            progress(0.54)
+            status("正在核验应用包完整性…")
+            try Verification.verifyOfficialBundle(staged)
+        } else {
+            try Verification.identity(targetApp, verified)
+            try Verification.inspectTree(staged)
+            progress(0.54)
+            status("正在核验 Apple 签名与公证…")
+            try Verification.verify(target, staged, allowDestinationDetritus: restore)
+        }
         try stopped(targetApp)
         try Task.checkCancellation()
         progress(0.74)
@@ -869,15 +976,19 @@ package enum Installer {
         b.state = restore ? "restoring" : "switching"
         b.bytes = try diskUsage(target)
         try save(b, db)
-        _ = try checkTarget(targetApp, allowSignedDirect: direct)
+        _ = try checkTarget(targetApp, mode: mode, restoring: restore)
         try stopped(targetApp)
         progress(0.86)
-        status(restore ? "正在恢复旧版应用包并复核签名…" : "正在原子替换应用包并复核签名…")
+        status(restore ? "正在恢复旧版应用包并复核完整性…" : "正在原子替换应用包并复核完整性…")
         try Exchange.commit(target, staged) {
             guard Scanner.inspect(target)?.identity == incoming.identity,
                 Scanner.inspect(staged)?.identity == targetApp.identity
             else { throw Problem("Post-install identity mismatch") }
-            try Verification.verifyCodeSignature(target, allowFinderDetritus: restore)
+            if mode == .officialDirect {
+                try Verification.verifyOfficialBundle(target)
+            } else {
+                try Verification.verifyCodeSignature(target, allowFinderDetritus: restore)
+            }
         }
         progress(0.96)
         status("正在写入版本历史与备份记录…")
@@ -895,56 +1006,6 @@ package enum Installer {
             let raw = casks.first?["version"] as? String
         else { return nil }
         return raw.numericVersion ?? raw
-    }
-
-    package static func downloadToDownloads(
-        _ f: Finding, _ home: Home,
-        progress: @escaping @Sendable (Double) -> Void = { _ in },
-        status: @escaping @Sendable (String) -> Void = { _ in }
-    ) async throws -> URL {
-        guard let r = f.release, let u = URL(string: r.url), HTTP.permitted(u),
-            ["dmg", "zip"].contains(u.pathExtension.lowercased())
-        else { throw Problem("Unsupported package format") }
-        let downloads =
-            fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
-            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
-        try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
-        let rawName = u.lastPathComponent.removingPercentEncoding ?? u.lastPathComponent
-        let cleanBase = rawName.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        let ext = u.pathExtension.lowercased()
-        let fileName =
-            (!cleanBase.isEmpty && !cleanBase.hasPrefix(".") && cleanBase.lowercased().hasSuffix("." + ext))
-            ? cleanBase
-            : "\(f.app.name)-\(r.version).\(ext)"
-        let partURL = downloads.appendingPathComponent(".PulseUpdate-\(UUID().uuidString).part")
-        defer { try? fm.removeItem(at: partURL) }
-        progress(0.05)
-        status("正在连接官方下载源…")
-        let config = try home.settings()
-        let dlConfig = try HTTP.configuration(config, download: true)
-        let downloader = PackageDownloader(
-            destination: partURL, allowHTTPSRedirects: true, progress: progress, status: status)
-        let response = try await downloader.download(url: u, configuration: dlConfig)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-            let finalURL = http.url, HTTP.permitted(finalURL),
-            let size = try partURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-            size > 0, size <= Verification.limit,
-            response.expectedContentLength <= 0 || size == response.expectedContentLength
-        else { throw Problem("Incomplete download") }
-        try Task.checkCancellation()
-        let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
-        var dest = downloads.appendingPathComponent(fileName)
-        var counter = 1
-        while fm.fileExists(atPath: dest.path) {
-            dest = downloads.appendingPathComponent("\(stem)-\(counter).\(ext)")
-            counter += 1
-        }
-        try fm.moveItem(at: partURL, to: dest)
-        progress(1.0)
-        status("已保存至「下载」文件夹")
-        let db = try Store(home)
-        try db.event(f.app, "download", r.version + " · " + dest.lastPathComponent)
-        return dest
     }
 
     package static func proxyEnvironment(for settings: Settings, systemProxy: [String: Any]? = nil) -> [String:

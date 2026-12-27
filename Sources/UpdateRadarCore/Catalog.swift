@@ -196,6 +196,55 @@ package enum Catalog {
         else { return "" }
         return input
     }
+    static let githubAssetHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "codeload.github.com",
+    ]
+    package static func officialGitHubRepo(sources: [Evidence], recipe: Recipe?) -> String? {
+        guard sources.contains(where: { $0.origin == "github_release" && $0.host == "api.github.com" }),
+            let recipe, recipe.kind == "github_release",
+            let repo = recipe.source.capture(
+                #"^https://api\.github\.com/repos/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases"#),
+            validRepo(repo)
+        else { return nil }
+        return repo
+    }
+    package static func officialDownloadAllowed(
+        url: URL, sources: [Evidence], recipe: Recipe?
+    ) -> Bool {
+        guard HTTP.permitted(url), ["dmg", "zip"].contains(url.pathExtension.lowercased()),
+            let host = url.host?.lowercased(), !url.path.contains(".."), let recipe, !recipe.source.isEmpty
+        else { return false }
+        if recipe.kind == "github_release" {
+            guard let repo = officialGitHubRepo(sources: sources, recipe: recipe) else { return false }
+            return host == "github.com"
+                && url.path.lowercased().hasPrefix("/" + repo.lowercased() + "/releases/download/")
+        }
+        guard let sourceHost = URL(string: recipe.source)?.host?.lowercased(),
+            sources.contains(where: { $0.host.lowercased() == sourceHost && $0.detail.isEmpty })
+        else { return false }
+        let allowedRoots = [recipe.source, recipe.page]
+            .compactMap { URL(string: $0)?.host?.lowercased() }
+        return allowedRoots.contains { officialHost in
+            host == officialHost || host.hasSuffix("." + officialHost)
+        }
+    }
+    package static func officialRedirectAllowed(
+        _ next: URL, initial: URL, sources: [Evidence], recipe: Recipe?
+    ) -> Bool {
+        guard HTTP.permitted(next), let host = next.host?.lowercased() else { return false }
+        if officialGitHubRepo(sources: sources, recipe: recipe) != nil {
+            return githubAssetHosts.contains(host) || host.hasSuffix(".githubusercontent.com")
+        }
+        if let initHost = initial.host?.lowercased(), host == initHost || host.hasSuffix("." + initHost) {
+            return true
+        }
+        let allowedRoots = [recipe?.source, recipe?.page]
+            .compactMap { $0.flatMap(URL.init(string:))?.host?.lowercased() }
+        return allowedRoots.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
     static func trustedPackage(_ a: App, _ r: Release) -> Bool {
         guard let u = URL(string: r.url), !cleanFeed(r.url).isEmpty, identities[a.bundle] == a.team else {
             return false

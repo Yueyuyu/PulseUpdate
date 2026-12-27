@@ -99,7 +99,7 @@ enum Parser {
                 r.date = value["published_at"] as? String ?? ""
                 r.notes = String((value["body"] as? String ?? "").prefix(6000))
                 if let assets = value["assets"] as? [Map] {
-                    let candidates = assets.compactMap { asset -> (String, String, Int64)? in
+                    let candidates = assets.compactMap { asset -> (String, String, Int64, String)? in
                         guard let name = asset["name"] as? String,
                             let link = asset["browser_download_url"] as? String,
                             let u = URL(string: link), HTTP.permitted(u),
@@ -110,9 +110,14 @@ enum Parser {
                             !lower.contains("android"), !lower.contains("ios"), !lower.contains("blockmap")
                         else { return nil }
                         let size = (asset["size"] as? NSNumber)?.int64Value ?? 0
-                        return (lower, link, size)
+                        let rawDigest = (asset["digest"] as? String ?? "").lowercased()
+                        let sha256: String =
+                            rawDigest.hasPrefix("sha256:")
+                            ? (String(rawDigest.dropFirst(7)).capture(#"^([0-9a-f]{64})$"#) ?? "")
+                            : ""
+                        return (lower, link, size, sha256)
                     }
-                    let preferred: (String, String, Int64)? =
+                    let preferred: (String, String, Int64, String)? =
                         if Catalog.silicon {
                             candidates.first { $0.0.contains("arm64") || $0.0.contains("aarch64") }
                                 ?? candidates.first { $0.0.contains("universal") }
@@ -133,6 +138,7 @@ enum Parser {
                     if let best = preferred {
                         r.url = best.1
                         r.size = best.2
+                        r.sha256 = best.3
                     }
                 }
                 versions.append(r)

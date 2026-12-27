@@ -122,11 +122,11 @@ extension Desk {
         active = f.id
         stageProgress = 0
         activeStatus =
-            f.upgradeMethod.isDownloadOnly
-            ? t("正在走代理下载官方安装包…", "Downloading installer package…")
-            : (f.upgradeMethod.isPackageDownload
-                ? t("正在从官方渠道下载并校验签名…", "Downloading & verifying official package…")
-                : t("正在本地执行官方包管理器更新…", "Running local package manager update…"))
+            f.upgradeMethod.isPackageDownload
+            ? (f.upgradeMethod == .officialDirect
+                ? t("正在从官方发布页下载并核验…", "Downloading & verifying official release…")
+                : t("正在从官方渠道下载并校验签名…", "Downloading & verifying official package…"))
+            : t("正在本地执行官方包管理器更新…", "Running local package manager update…")
         download = Task {
             defer {
                 active = nil
@@ -136,46 +136,15 @@ extension Desk {
             await save?.value
             do {
                 try Task.checkCancellation()
-                if f.upgradeMethod.isDownloadOnly {
-                    let saved = try await Installer.downloadToDownloads(
-                        f, home,
-                        progress: { [self] progress in
-                            Task { @MainActor in
-                                if self.active == f.id,
-                                    progress <= 0 || progress >= 1 || abs(progress - self.stageProgress) >= 0.004
-                                {
-                                    self.stageProgress = progress
-                                }
-                            }
-                        },
-                        status: { [self] line in
-                            Task { @MainActor in
-                                if self.active == f.id { self.activeStatus = line }
-                            }
-                        }
-                    )
-                    outcomes[f.id] = t(
-                        "已保存至「下载」· \(saved.lastPathComponent)",
-                        "Saved to Downloads · \(saved.lastPathComponent)")
-                    history = (try? await Radar.history(home)) ?? history
-                    if !testing {
-                        NSWorkspace.shared.activateFileViewerSelecting([saved])
-                    }
-                    message(
-                        t("已下载「\(f.app.name)」安装包，双击即可安装", "Downloaded \(f.app.name) installer"),
-                        actionTitle: t("打开安装包", "Open")
-                    ) {
-                        NSWorkspace.shared.open(saved)
-                    }
-                } else if f.upgradeMethod.isPackageDownload {
+                if f.upgradeMethod.isPackageDownload {
                     let b = try await Installer.prepare(
-                        f, home, allowSignedDirect: true,
+                        f, home, allowSignedDirect: true, allowOfficialDirect: true,
                         progress: { [self] progress in
                             Task { @MainActor in
                                 if self.active == f.id,
                                     progress <= 0 || progress >= 1 || abs(progress - self.stageProgress) >= 0.004
                                 {
-                                    self.stageProgress = progress
+                                    self.stageProgress = progress * 0.85
                                 }
                             }
                         },
@@ -187,23 +156,43 @@ extension Desk {
                     )
                     vault.removeAll { $0.id == b.id }
                     vault.insert(b, at: 0)
-                    outcomes[f.id] = t("已通过官方签名核验，等待确认安装", "Verified via Apple signature. Ready to install.")
-                    if autoPromptIds.remove(f.id) != nil {
-                        let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
-                            .contains { $0.bundleURL?.path == b.app.path }
-                        if !running {
-                            pendingInstall = b
-                        } else {
-                            message(
-                                t("\(f.app.name) 已核验就绪，请点击「退出并安装」", "\(f.app.name) verified. Click Quit & Install.")
-                            )
-                        }
-                    } else {
+                    autoPromptIds.remove(f.id)
+                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: b.app.bundle)
+                        .contains { $0.bundleURL?.path == b.app.path }
+                    if !running {
+                        activeStatus = t("已通过核验，正在自动备份旧版并安装…", "Verified. Backing up & installing…")
+                        stageProgress = 0.85
+                        try await Installer.apply(
+                            b.id, home, release: f, restore: false,
+                            progress: { [self] value in
+                                Task { @MainActor in
+                                    if self.active == f.id {
+                                        self.stageProgress = 0.85 + value * 0.15
+                                    }
+                                }
+                            },
+                            status: { [self] line in
+                                Task { @MainActor in
+                                    if self.active == f.id { self.activeStatus = line }
+                                }
+                            }
+                        )
+                        outcomes[f.id] = nil
+                        vault = try await Installer.backups(home)
+                        await refreshAfterLocalMutation()
                         message(
                             t(
-                                "\(f.app.name) 已核验就绪，可点击「立即安装」",
-                                "\(f.app.name) verified and ready to install"
+                                "「\(f.app.name)」已自动安装新版，旧包保留在「备份与恢复」",
+                                "Installed \(f.app.name). Previous copy kept in Backups."
                             )
+                        )
+                    } else {
+                        outcomes[f.id] =
+                            b.replacement.team.isEmpty
+                            ? t("已核验官方发布源与完整性，请退出应用后安装", "Official release verified. Quit app to install.")
+                            : t("已通过官方签名核验，请退出应用后安装", "Verified via Apple signature. Quit app to install.")
+                        message(
+                            t("\(f.app.name) 已核验就绪，请点击「退出并安装」", "\(f.app.name) verified. Click Quit & Install.")
                         )
                     }
                 } else {
@@ -509,8 +498,7 @@ struct TaskList: View {
             }
             ActivityProgressBar(
                 ink: c,
-                value: (f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly) && m.stageProgress > 0
-                    ? m.stageProgress : nil,
+                value: f.upgradeMethod.isPackageDownload && m.stageProgress > 0 ? m.stageProgress : nil,
                 tint: c.accent,
                 height: 4
             )

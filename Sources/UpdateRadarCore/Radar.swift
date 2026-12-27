@@ -19,7 +19,7 @@ package struct ScanProgress: Sendable {
 }
 
 package enum Radar {
-    static let parserRevision = 7
+    static let parserRevision = 8
 
     static func hydrateFromHTTPCache(
         _ finding: Finding, _ settings: Settings, _ db: Store, _ extra: Recipe?
@@ -53,6 +53,7 @@ package enum Radar {
             if updated.release?.version == parsed.version || updated.release?.key == parsed.key {
                 var merged = updated.release ?? parsed
                 if merged.url.isEmpty && !parsed.url.isEmpty { merged.url = parsed.url }
+                if merged.sha256.isEmpty && !parsed.sha256.isEmpty { merged.sha256 = parsed.sha256 }
                 if merged.date.isEmpty && !parsed.date.isEmpty { merged.date = parsed.date }
                 if merged.size == 0 && parsed.size > 0 { merged.size = parsed.size }
                 if merged.trackId.isEmpty && !parsed.trackId.isEmpty { merged.trackId = parsed.trackId }
@@ -194,9 +195,9 @@ package enum Radar {
             }
             let elapsed = Date().timeIntervalSince(cached?.checked ?? .distantPast)
             let missingDirectURL =
-                needsMigration && cached?.release?.url.isEmpty == true
+                needsMigration && (cached?.release?.url.isEmpty == true || cached?.release?.sha256.isEmpty == true)
                 && [.available, .published].contains(cached?.status)
-                && [.independent, .vendor, .helper].contains(a.owner)
+                && [.independent, .vendor, .helper, .unknown].contains(a.owner)
             var feedChanged = false
             if needsMigration && cached != nil {
                 let (_, probes) = Catalog.probes(a, settings, extra: ext[a.bundle])

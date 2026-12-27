@@ -134,8 +134,13 @@ struct Inspector: View {
                 "Download and verify hash & signature directly in-app with automatic rollback backup.")
         case .signedDirect:
             return m.t(
-                "支持从官方直链下载并核验苹果开发者签名、Team ID 与公证后本地原子替换，旧包自动备份。",
+                "支持从官方直链下载并核验苹果开发者签名、Team ID 与公证后本地自动替换，旧包自动备份。",
                 "Downloads official package directly, verifies Apple Team ID & notarization, and swaps atomically with backup."
+            )
+        case .officialDirect:
+            return m.t(
+                "确认来自官方发布页与官方资产域，将核验 SHA-256 摘要、Bundle ID 与系统架构后自动备份并本地替换（无 Apple 公证；来源或校验不符将自动阻断）。",
+                "Verified official release origin; checks SHA-256 digest, Bundle ID & CPU architecture before backing up and swapping locally (unsigned; uncertain origins are blocked)."
             )
         case .homebrewCask(let cask):
             return m.t(
@@ -153,11 +158,6 @@ struct Inspector: View {
             return m.t(
                 "支持应用内直接运行官方自更新（\(tool)），自动走当前代理完成原地升级。",
                 "Supports in-app official self-update (\(tool)) using your active proxy.")
-        case .downloadInstaller:
-            return m.t(
-                "来自公开渠道但未包含 Apple 正式公证签名，不自动静默替换；点击上方「下载安装包」将走代理下载至「下载」文件夹并在访达中定位，供你双击安装。",
-                "Unsigned open-source package; will not swap silently. Click Download to fetch it via your proxy into Downloads and reveal in Finder."
-            )
         case .masCLI:
             return m.t(
                 "已检测到本机 mas CLI，可直接点击上方按钮触发本地 App Store 升级。",
@@ -373,7 +373,7 @@ struct Inspector: View {
                         loading: true
                     ) {}
                 } else if isActive {
-                    if f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly {
+                    if f.upgradeMethod.isPackageDownload {
                         PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .regular) {
                             m.cancel(f.id, pause: true)
                         }
@@ -403,17 +403,6 @@ struct Inspector: View {
                         ink: c,
                         title: m.t("立即下载并更新", "Download & update"),
                         icon: "arrow.down.circle.fill",
-                        kind: .primary,
-                        size: .regular,
-                        disabled: m.installing || m.quittingAppId != nil
-                    ) {
-                        m.startUpgrade(f)
-                    }
-                } else if f.upgradeMethod.isDownloadOnly {
-                    PulseButton(
-                        ink: c,
-                        title: m.t("下载安装包", "Download installer"),
-                        icon: "arrow.down.doc.fill",
                         kind: .primary,
                         size: .regular,
                         disabled: m.installing || m.quittingAppId != nil
@@ -489,7 +478,7 @@ struct Inspector: View {
                 }
             } else if isActive {
                 VStack(alignment: .leading, spacing: 5) {
-                    if f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly {
+                    if f.upgradeMethod.isPackageDownload {
                         ActivityProgressBar(
                             ink: c,
                             value: m.stageProgress > 0 ? m.stageProgress : nil,

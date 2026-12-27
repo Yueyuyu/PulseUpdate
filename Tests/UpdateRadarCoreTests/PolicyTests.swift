@@ -287,21 +287,116 @@ import Testing
 
     let unsignedApp = App(
         name: "FlClash", bundle: "com.follow.clash", path: "/Applications/FlClash.app",
-        version: "0.9.6", team: "", owner: .unknown, github: "chen08209/FlClash")
-    let ghRelease = Release(
-        version: "0.9.7",
-        url: "https://github.com/chen08209/FlClash/releases/download/v0.9.7/FlClash-0.9.7-macos-arm64.dmg")
+        version: "0.9.6", team: "", owner: .unknown, github: "concord-net/FlClash")
+    let ghPayload = Data(
+        """
+        [{
+          "tag_name": "v0.9.7",
+          "draft": false,
+          "prerelease": false,
+          "published_at": "2026-12-26T00:00:00Z",
+          "body": "Release notes",
+          "assets": [{
+            "name": "FlClash-0.9.7-macos-\(Catalog.silicon ? "arm64" : "amd64").dmg",
+            "size": 25000000,
+            "digest": "sha256:d7af796411493b5dbdd0771d48d7eb83bb2677da3470134a8255a466c889a498",
+            "browser_download_url": "https://github.com/concord-net/FlClash/releases/download/v0.9.7/FlClash-0.9.7-macos-\(Catalog.silicon ? "arm64" : "amd64").dmg"
+          }]
+        }]
+        """.utf8)
+    let parsedRel = try Parser.read(
+        ghPayload,
+        probe: Probe("github_release", "https://api.github.com/repos/concord-net/FlClash/releases?per_page=15"),
+        app: unsignedApp, policy: Policy())
+    #expect(parsedRel.sha256 == "d7af796411493b5dbdd0771d48d7eb83bb2677da3470134a8255a466c889a498")
+
+    let officialSources = [
+        Evidence(origin: "github_release", host: "api.github.com", code: "200", version: "0.9.7")
+    ]
     let ghFinding = Finding(
-        app: unsignedApp, status: .available, release: ghRelease,
-        page: "https://github.com/chen08209/FlClash/releases/tag/v0.9.7",
-        sources: [Evidence(origin: "github_release", host: "api.github.com", code: "200", version: "0.9.7")],
+        app: unsignedApp, status: .available, release: parsedRel,
+        page: "https://github.com/concord-net/FlClash/releases",
+        sources: officialSources,
         checked: Date())
     #expect(ghFinding.isFromGitHub)
-    #expect(ghFinding.githubRepo == "chen08209/FlClash")
-    #expect(ghFinding.upgradeMethod == .downloadInstaller)
-    #expect(ghFinding.upgradeMethod.isDownloadOnly)
-    #expect(ghFinding.upgradeMethod.canEnqueue)
-    #expect(!ghFinding.upgradeMethod.isLocalInstall)
+    #expect(ghFinding.githubRepo == "concord-net/FlClash")
+    #expect(ghFinding.upgradeMethod == .officialDirect)
+    #expect(ghFinding.upgradeMethod.isLocalInstall)
+    #expect(ghFinding.upgradeMethod.isPackageDownload)
+
+    // Redirect allowlist permits official GitHub asset CDNs and blocks third-party mirrors
+    let ghRecipe = Catalog.builtins["com.follow.clash"]
+    let initURL = try #require(URL(string: parsedRel.url))
+    #expect(
+        Catalog.officialRedirectAllowed(
+            URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/123")!,
+            initial: initURL, sources: officialSources, recipe: ghRecipe))
+    #expect(
+        Catalog.officialRedirectAllowed(
+            URL(string: "https://objects.githubusercontent.com/asset.dmg")!,
+            initial: initURL, sources: officialSources, recipe: ghRecipe))
+    #expect(
+        !Catalog.officialRedirectAllowed(
+            URL(string: "https://mirror.evil.example/FlClash.dmg")!,
+            initial: initURL, sources: officialSources, recipe: ghRecipe))
+
+    // Strict blocking for mismatched repo, mirror URL, forged source, unlisted app, self app, or signed downgrade
+    var wrongRepoRel = parsedRel
+    wrongRepoRel.url = "https://github.com/other-user/FlClash/releases/download/v0.9.7/FlClash.dmg"
+    #expect(
+        Finding(
+            app: unsignedApp, status: .available, release: wrongRepoRel,
+            page: "https://github.com/concord-net/FlClash/releases", sources: officialSources, checked: Date()
+        ).upgradeMethod == .manual)
+
+    var mirrorRel = parsedRel
+    mirrorRel.url = "https://mirror.example.com/FlClash-0.9.7.dmg"
+    #expect(
+        Finding(
+            app: unsignedApp, status: .available, release: mirrorRel,
+            page: "https://github.com/concord-net/FlClash/releases", sources: officialSources, checked: Date()
+        ).upgradeMethod == .manual)
+
+    #expect(
+        Finding(
+            app: unsignedApp, status: .available, release: parsedRel,
+            page: "https://github.com/concord-net/FlClash/releases",
+            sources: [Evidence(origin: "github_release", host: "fake.example.com", code: "200", version: "0.9.7")],
+            checked: Date()
+        ).upgradeMethod == .manual)
+
+    var unlistedApp = unsignedApp
+    unlistedApp.bundle = "dev.unlisted.example"
+    #expect(
+        Finding(
+            app: unlistedApp, status: .available, release: parsedRel,
+            page: "https://github.com/concord-net/FlClash/releases", sources: officialSources, checked: Date()
+        ).upgradeMethod == .manual)
+
+    var selfApp = unsignedApp
+    selfApp.bundle = Catalog.own
+    #expect(
+        Finding(
+            app: selfApp, status: .available, release: parsedRel,
+            page: "https://github.com/Yueyuyu/PulseUpdate/releases", sources: officialSources, checked: Date()
+        ).upgradeMethod == .manual)
+
+    // Official identity check permits Rosetta x86_64 -> native Host.arch upgrade but blocks wrong bundle / signed downgrade
+    let oldIntel = App(
+        name: "Antigravity Tools", bundle: "com.lbjlaq.antigravity-tools",
+        path: "/Applications/Antigravity Tools.app", version: "5.0.5", team: "", arch: "x86_64",
+        identity: "1/100", owner: .unknown)
+    let newNative = App(
+        name: "Antigravity Tools", bundle: "com.lbjlaq.antigravity-tools",
+        path: "/tmp/Antigravity Tools.app", version: "5.0.8", team: "", arch: Host.arch,
+        identity: "1/200", owner: .unknown)
+    try Verification.identityOfficial(oldIntel, newNative)
+    var signedOld = oldIntel
+    signedOld.team = "EQHXZ8M8AV"
+    #expect(throws: Problem.self) { try Verification.identityOfficial(signedOld, newNative) }
+    var wrongBundle = newNative
+    wrongBundle.bundle = "com.evil.spoof"
+    #expect(throws: Problem.self) { try Verification.identityOfficial(oldIntel, wrongBundle) }
 
     let uvApp = App(
         name: "uv", bundle: "tool:uv", path: "/bin/sh", version: "0.13.12", owner: .tool, github: "astral-sh/uv")
