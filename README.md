@@ -2,11 +2,11 @@
 
 [English](README_EN.md) · [产品方案](docs/PLAN.md) · [验收记录](docs/VERIFICATION.md) · [安全与恢复](SECURITY.md) · [规则说明](CONTRIBUTING.md)
 
-macOS 14 及以上版本的软件更新与版本管理中心。原生菜单栏与命令行共享检测、历史和安装策略。当前为本地开发版，提供 Apple Silicon 和 Intel 两种架构。未发布或公证。
+macOS 14 及以上版本的软件更新与版本管理中心。原生菜单栏与命令行共享检测、历史和安装策略。当前版本 `v0.2.0`（Apple Silicon 与 Intel 通用版，已发布于 [GitHub Releases](https://github.com/Yueyuyu/PulseUpdate/releases)），采用本地临时签名，尚未进行 Apple Developer ID 公证。
 
 ## 第一次使用
 
-1. 从构建目录打开 `dist/PulseUpdate.app`。首次启动只读本机应用元数据。跳过引导也能使用全部应用和搜索。
+1. 可从 [GitHub Releases](https://github.com/Yueyuyu/PulseUpdate/releases) 下载 `PulseUpdate-0.2.0-universal.dmg`（附 `SHA256SUMS.txt` 校验和）拖入 `/Applications`，或从本地构建目录打开 `dist/PulseUpdate.app`。首次启动只读本机应用元数据，跳过引导也能使用全部应用和搜索。因未公证，首次通过 DMG 打开如遇系统拦截，请在「系统设置 → 隐私与安全性」中确认放行。
 2. 在「全部应用」或「我的关注」中管理关注软件与工具。支持开启 **「仅监控我的关注列表（专注清单）」**，让「更新中心」、后台定时检查与菜单栏只跟踪关注清单中的项目。按 ⌘R 或点「检查更新」访问相应的公开来源。内置目录覆盖常见桌面软件及 `CuaDriver`、`Antigravity Tools`、`Termius`、`WPS Office Global`、`uv`、`dbx-cli` 等，同时自动识别 Homebrew Cask、任意已关注的 Homebrew Formula、任意 npm 包（含 npx 缓存只读匹配）与 GitHub Monorepo 定向标签前缀（`gh:owner/repo#前缀`）；详情页「检测依据」还支持为任意本机应用绑定自定义 GitHub 或 Homebrew Cask 更新源。
 3. 在「来源管理」查看失败、备用来源、版本不一致与上次成功时间。版本来自公开清单，商店地区、系统、架构及发布通道会影响结果。首屏仅列出确认有更新或新发布的项目。
 4. 详情支持独立检查间隔、正式版或预发布、延迟天数、退出后提醒、指定时段、锁定与跳过。更新中心每行悬停或右键可一键忽略（暂停检查）或跳过当前版本，底部提示条支持即时撤销；若不想关注预装商店软件，可在「商店与官网渠道」标题栏或「设置 → 检查与通知」开启「忽略 Mac App Store 应用」（已星标应用除外），随时可在「全部应用 → 已暂停或锁定」实时查看与恢复。星标默认 30 分钟，普通应用每天一次。自动检查默认关闭，开启后由菜单栏常驻进程调度。睡眠、断网、低电量和限流会延后检查。
@@ -60,7 +60,7 @@ dist/pulseupdate import --file settings-export.json
 - 默认目录为 `~/Library/Application Support/PulseUpdate`。`settings.json` 为版本化设置，`radar.sqlite` 存放本地缓存和历史，`vault` 保存应用包。事件最多保留 5,000 条，界面和 CLI 返回最近 500 条。缓存超过 48 小时会提示过期。
 - 配置导入会备份原文件。导出剔除代理地址、远端规则信息与敏感授权，用户目录以 `~/` 表示。应用名、规则订阅和自定义路径仍可能属于隐私，分享前需审阅。密钥和 Webhook 地址只存本机钥匙串。
 - 「设置 → 网络与来源」可启用本机 Ollama 或自选 HTTPS Chat Completions 服务。摘要仅在手动点击后发送公开更新说明，可能产生费用。Webhook 单独开启，只发送软件名、版本和检测状态。隐私模式会静音并禁用摘要。默认不上传遥测。
-- 发布仓库未预置。设置官方仓库后，可查询稳定版、前往发布页，并对照用户选定的 `SHA256SUMS.txt` 验证相应 DMG。应用不会热替换自身。
+- 官方发布仓库为 `Yueyuyu/PulseUpdate`（默认未自动联网检查自身）。在「设置 → 网络与来源」填入该仓库后，可查询稳定版、前往发布页，并对照 `SHA256SUMS.txt` 校验下载的 DMG。应用不会热替换自身。
 - 卸载前先关闭登录启动、删除可选凭据，确认不再需要备份后退出。移除应用不会自动删除历史数据。应用只修改自己的连接设置，不修改系统代理。
 
 采用 [MIT](LICENSE) 许可证。第三方应用、图标和商标归各权利人所有。

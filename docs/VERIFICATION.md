@@ -1,13 +1,13 @@
-# 本地开发版验收
+# PulseUpdate v0.2.0 验收记录
 
-2026-12-27 · Swift 6 · macOS 27.3 · Apple Silicon。本文记录开发验收。版本源会随时间和地区变化，复测以当时的在线响应为准。
+2026-12-27 · v0.2.0 · Swift 6 · macOS 27.3 · Apple Silicon。本文记录当前版本的构建、测试与实机验收。版本源会随时间和地区变化，复测以当时的在线响应为准。
 
 ## 验收结果
 
 | 项目 | 证据 | 结果 |
 |---|---|---|
 | 格式与静态检查 | `xcrun swift-format lint --recursive --strict Package.swift Sources Tests` | 通过 |
-| Swift 测试 | `./scripts/test.sh` | 25 组通过。除既有版本、通道、缓存隔离、直链解析、公证签名、交换恢复、专注清单与 Monorepo 标签等 24 组外，新增子进程系统/自定义代理环境桥接（HTTP/HTTPS/SOCKS 与 `no_proxy` 规则）、GitHub 官方资产 `sha256` 摘要解析、官方发布页直装 `.officialDirect` 来源与重定向白名单（含跨仓库/第三方镜像/伪造来源/签名降级阻断校验）及 `uv` 官方自更新 `.selfUpdateCLI` 路由校验 |
+| Swift 测试 | `./scripts/test.sh` | 25 组通过。除既有版本、通道、缓存隔离、直链解析、公证签名、交换恢复、专注清单与 Monorepo 标签等 24 组外，新增子进程系统/自定义代理环境桥接（HTTP/HTTPS/SOCKS 与 `no_proxy` 规则）、GitHub 官方资产 `sha256` 摘要与稳定版 DMG 优先筛选（过滤 `-beta`/`portable`/`plugin`）、官方发布页直装 `.officialDirect` 来源与重定向白名单（含跨仓库/第三方镜像/伪造来源/签名降级阻断校验）及 `uv` 官方自更新 `.selfUpdateCLI` 路由校验 |
 | CLI | `./scripts/self_test.sh --online` | 扫描、单独订阅、导出与导入、历史、巡检、实时检查、watch 单次运行、Notion 升级预演通过 |
 | 窗口 | 真实后台窗口 1080×740（三栏）和 840×620（单栏） | 生成并目视复核浅色、深色、中英文页面（30 组常规、定制弹窗与实时进度状态截图 + 自检元数据校验），覆盖自定义本地安装确认弹窗（浅/深色）、恢复旧包确认、删除备份确认、需要处理提示弹窗，以及检查更新/安装替换实时进度横幅与行内高对比度加载环 |
 | 真实操作 | 独立隔离 `--background-test` 窗口 + 后台辅助功能点击 | 后台无抢焦点实测「点击『检查更新』→ 立即展示顶部实时进度横幅（含当前核对应用与计数如 `8 / 41`、`11 / 41`）及页头『停止检查』→ 点击『停止检查』即时恢复并弹出『已停止检查』提示」全闭环通过 |
@@ -33,7 +33,7 @@
 | WPS Global | 12.1.29697 | 未知 | 识别 .global 变体，引导官网 |
 | VS Code | 1.149.0 | 1.150.0 | 官方可核验包，支持应用内一键下载核验与替换 |
 | FlClash | 0.9.5 | 0.9.5 | GitHub 官方开源直装，核验官方发布页来源、资产重定向白名单、GitHub SHA-256、Bundle ID 与包完整性后支持应用内自动备份并原子替换 |
-| DBX | 0.6.81 | 0.6.81 | Homebrew Cask，已实机验证通过 `--greedy`/`reinstall` 回退完成更新 |
+| DBX | 0.6.85 | 0.6.85 | 已从 Homebrew Cask 解绑，走 `t8y2/dbx` GitHub 官方直装（带 Apple Developer ID 签名与 GitHub 官方 SHA-256 摘要，精准选择正式版 `arm64.dmg`） |
 | Keynote / Numbers / Pages Creator Studio | 15.3 | 16.0 | 适配 Universal Purchase（`kind: software` + `MacDesktop`），引导 Mac App Store 更新 |
 
 另测 Antigravity CLI 的公开发布为 1.5.30。本机独立程序缺少可用的只读产品版号，未执行该程序。工具链范围包括常见 npm 全局目录中的 Codex、Gemini、Claude Code 以及 Homebrew 的 Node、Python 和 OpenJDK。其他安装方式可能仅能订阅。终端指向桌面内置 Codex 时不重复计数。
@@ -43,4 +43,4 @@
 - 未改动、退出、下载或替换任何真实第三方应用。可下载验证不代表已通过包签名、公证或真实安装。用户库和第三方数据库不参与恢复。没有用真实开发者证书执行生产正向替换、重启探活、机器断电及用户数据迁移演练。
 - 未在 Intel 设备或 macOS 14 上运行。当前工具链提示 Intel 切片与部分磁盘映像命令未来可能弃用，已核实本机实际产物。无真实企业管理环境验证，不能据管理线索缺失推断有管理权限。
 - 未切换用户的真实登录启动、全局热键和通知授权，未向 Webhook 或模型服务外发数据，未导入钥匙串材料，未部署签名规则源。双屏拔插、代理切换、睡眠唤醒、长时间定时、下载暂停及系统权限拒绝仍需专项实机验证。窗口测试使用应用内部的菜单与系统后台点击，未操作真实菜单栏或逐帧测量布局。
-- 当前为本地临时签名版本。GitHub Actions `macOS`（`macos-15`）CI 已接入并持续验证测试、双架构打包与自检；正式 Developer ID 公证分发与官方自更新仓库尚未上线。
+- 当前 `v0.2.0` 已在 GitHub Releases（`Yueyuyu/PulseUpdate`）分发通用 DMG 与 `SHA256SUMS.txt`，GitHub Actions `macOS`（`macos-15`）CI 持续验证测试、双架构打包与自检；目前仍为本地临时签名，正式 Developer ID 签名与 Apple 公证尚未接入。
