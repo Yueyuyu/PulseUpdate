@@ -108,7 +108,7 @@ extension Desk {
     func enqueue(_ list: [Finding]) {
         guard !testing else { return }
         for f in list
-        where f.upgradeMethod.isLocalInstall && active != f.id && !queue.contains(where: { $0.id == f.id }) {
+        where f.upgradeMethod.canEnqueue && active != f.id && !queue.contains(where: { $0.id == f.id }) {
             paused.remove(f.id)
             outcomes[f.id] = nil
             queue.append(f)
@@ -122,9 +122,11 @@ extension Desk {
         active = f.id
         stageProgress = 0
         activeStatus =
-            f.upgradeMethod.isPackageDownload
-            ? t("正在从官方渠道下载并校验签名…", "Downloading & verifying official package…")
-            : t("正在本地执行官方包管理器更新…", "Running local package manager update…")
+            f.upgradeMethod.isDownloadOnly
+            ? t("正在走代理下载官方安装包…", "Downloading installer package…")
+            : (f.upgradeMethod.isPackageDownload
+                ? t("正在从官方渠道下载并校验签名…", "Downloading & verifying official package…")
+                : t("正在本地执行官方包管理器更新…", "Running local package manager update…"))
         download = Task {
             defer {
                 active = nil
@@ -134,7 +136,38 @@ extension Desk {
             await save?.value
             do {
                 try Task.checkCancellation()
-                if f.upgradeMethod.isPackageDownload {
+                if f.upgradeMethod.isDownloadOnly {
+                    let saved = try await Installer.downloadToDownloads(
+                        f, home,
+                        progress: { [self] progress in
+                            Task { @MainActor in
+                                if self.active == f.id,
+                                    progress <= 0 || progress >= 1 || abs(progress - self.stageProgress) >= 0.004
+                                {
+                                    self.stageProgress = progress
+                                }
+                            }
+                        },
+                        status: { [self] line in
+                            Task { @MainActor in
+                                if self.active == f.id { self.activeStatus = line }
+                            }
+                        }
+                    )
+                    outcomes[f.id] = t(
+                        "已保存至「下载」· \(saved.lastPathComponent)",
+                        "Saved to Downloads · \(saved.lastPathComponent)")
+                    history = (try? await Radar.history(home)) ?? history
+                    if !testing {
+                        NSWorkspace.shared.activateFileViewerSelecting([saved])
+                    }
+                    message(
+                        t("已下载「\(f.app.name)」安装包，双击即可安装", "Downloaded \(f.app.name) installer"),
+                        actionTitle: t("打开安装包", "Open")
+                    ) {
+                        NSWorkspace.shared.open(saved)
+                    }
+                } else if f.upgradeMethod.isPackageDownload {
                     let b = try await Installer.prepare(
                         f, home, allowSignedDirect: true,
                         progress: { [self] progress in
@@ -476,7 +509,8 @@ struct TaskList: View {
             }
             ActivityProgressBar(
                 ink: c,
-                value: f.upgradeMethod.isPackageDownload && m.stageProgress > 0 ? m.stageProgress : nil,
+                value: (f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly) && m.stageProgress > 0
+                    ? m.stageProgress : nil,
                 tint: c.accent,
                 height: 4
             )

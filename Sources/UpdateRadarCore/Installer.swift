@@ -1,4 +1,5 @@
 import AppKit
+import CFNetwork
 import Foundation
 
 package struct Backup: Codable, Sendable, Identifiable {
@@ -391,10 +392,10 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
                 let length = end - start + 1
                 group.addTask {
                     var lastErr: Error?
-                    for attempt in 0..<2 {
+                    for attempt in 0..<3 {
                         if attempt > 0 {
                             tracker.resetChunk(index)
-                            try await Task.sleep(for: .milliseconds(300))
+                            try await Task.sleep(for: .milliseconds(attempt == 1 ? 400 : 1000))
                         }
                         let worker = RangeChunkWorker(
                             chunkIndex: index, fd: fd, startOffset: start, expectedLength: length,
@@ -428,9 +429,21 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
         lock.unlock()
     }
 
-    private func downloadSingle(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
+    private static func isRetryable(_ error: Error) -> Bool {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else { return false }
+        let retryableCodes: Set<Int> = [
+            NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+            NSURLErrorNetworkConnectionLost, NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet,
+            NSURLErrorSecureConnectionFailed, NSURLErrorBadServerResponse,
+        ]
+        return retryableCodes.contains(ns.code)
+    }
+
+    private func downloadSingleAttempt(
+        url: URL, resumeData: Data?, configuration: URLSessionConfiguration
+    ) async throws -> URLResponse {
         resetSingleState()
-        status("正在连接下载服务器…")
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await withTaskCancellationHandler {
@@ -442,7 +455,12 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
                     return
                 }
                 self.continuation = cont
-                let task = session.downloadTask(with: URLRequest(url: url))
+                let task =
+                    if let resumeData, !resumeData.isEmpty {
+                        session.downloadTask(withResumeData: resumeData)
+                    } else {
+                        session.downloadTask(with: URLRequest(url: url))
+                    }
                 self.activeTask = task
                 lock.unlock()
                 task.resume()
@@ -455,6 +473,35 @@ private final class PackageDownloader: NSObject, URLSessionDownloadDelegate, @un
             task?.cancel()
             session.invalidateAndCancel()
         }
+    }
+
+    private func downloadSingle(url: URL, configuration: URLSessionConfiguration) async throws -> URLResponse {
+        var resumeData: Data?
+        var lastError: Error?
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                status(
+                    resumeData != nil
+                        ? "网络波动，正在断点续传（第 \(attempt + 1) 次尝试）…"
+                        : "网络波动，正在自动重试下载（第 \(attempt + 1) 次尝试）…")
+                try await Task.sleep(for: .milliseconds(attempt == 1 ? 600 : 1500))
+            } else {
+                status("正在连接下载服务器…")
+            }
+            do {
+                return try await downloadSingleAttempt(
+                    url: url, resumeData: resumeData, configuration: configuration)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                lastError = error
+                let ns = error as NSError
+                resumeData = ns.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+                guard Self.isRetryable(error), attempt < 2 else { throw error }
+            }
+        }
+        throw lastError ?? Problem("Incomplete download")
     }
 
     private func finish(_ result: Result<URLResponse, Error>) {
@@ -578,7 +625,8 @@ package enum Installer {
         return out
     }
     package static func findExecutable(_ name: String) -> String? {
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        let localBin = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin", localBin, "/usr/bin"] {
             let path = dir + "/" + name
             if fm.isExecutableFile(atPath: path) { return path }
         }
@@ -711,8 +759,9 @@ package enum Installer {
         let response = try await downloader.download(url: u, configuration: dlConfig)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
             let finalURL = http.url, direct ? HTTP.permitted(finalURL) : finalURL == u,
-            let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= Verification.limit,
-            response.expectedContentLength < 0 || size == response.expectedContentLength
+            let size = try archive.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            size > 0, size <= Verification.limit,
+            response.expectedContentLength <= 0 || size == response.expectedContentLength
         else { throw Problem("Incomplete download") }
         try Task.checkCancellation()
         let hasDigest = !r.sha256.isEmpty || !r.sha512.isEmpty || !r.ed.isEmpty
@@ -848,15 +897,140 @@ package enum Installer {
         return raw.numericVersion ?? raw
     }
 
-    private static func subprocessEnv(autoUpdate: Bool) -> [String: String] {
+    package static func downloadToDownloads(
+        _ f: Finding, _ home: Home,
+        progress: @escaping @Sendable (Double) -> Void = { _ in },
+        status: @escaping @Sendable (String) -> Void = { _ in }
+    ) async throws -> URL {
+        guard let r = f.release, let u = URL(string: r.url), HTTP.permitted(u),
+            ["dmg", "zip"].contains(u.pathExtension.lowercased())
+        else { throw Problem("Unsupported package format") }
+        let downloads =
+            fm.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
+        try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let rawName = u.lastPathComponent.removingPercentEncoding ?? u.lastPathComponent
+        let cleanBase = rawName.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let ext = u.pathExtension.lowercased()
+        let fileName =
+            (!cleanBase.isEmpty && !cleanBase.hasPrefix(".") && cleanBase.lowercased().hasSuffix("." + ext))
+            ? cleanBase
+            : "\(f.app.name)-\(r.version).\(ext)"
+        let partURL = downloads.appendingPathComponent(".PulseUpdate-\(UUID().uuidString).part")
+        defer { try? fm.removeItem(at: partURL) }
+        progress(0.05)
+        status("正在连接官方下载源…")
+        let config = try home.settings()
+        let dlConfig = try HTTP.configuration(config, download: true)
+        let downloader = PackageDownloader(
+            destination: partURL, allowHTTPSRedirects: true, progress: progress, status: status)
+        let response = try await downloader.download(url: u, configuration: dlConfig)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+            let finalURL = http.url, HTTP.permitted(finalURL),
+            let size = try partURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+            size > 0, size <= Verification.limit,
+            response.expectedContentLength <= 0 || size == response.expectedContentLength
+        else { throw Problem("Incomplete download") }
+        try Task.checkCancellation()
+        let stem = URL(fileURLWithPath: fileName).deletingPathExtension().lastPathComponent
+        var dest = downloads.appendingPathComponent(fileName)
+        var counter = 1
+        while fm.fileExists(atPath: dest.path) {
+            dest = downloads.appendingPathComponent("\(stem)-\(counter).\(ext)")
+            counter += 1
+        }
+        try fm.moveItem(at: partURL, to: dest)
+        progress(1.0)
+        status("已保存至「下载」文件夹")
+        let db = try Store(home)
+        try db.event(f.app, "download", r.version + " · " + dest.lastPathComponent)
+        return dest
+    }
+
+    package static func proxyEnvironment(for settings: Settings, systemProxy: [String: Any]? = nil) -> [String:
+        String]
+    {
+        var vars = [String: String]()
+        switch settings.proxy {
+        case "direct":
+            return vars
+        case "custom":
+            guard settings.proxyHost.capture(#"^([a-zA-Z0-9.-]+)$"#) != nil else { return vars }
+            let endpoint = "http://\(settings.proxyHost):\(settings.proxyPort)"
+            vars["http_proxy"] = endpoint
+            vars["https_proxy"] = endpoint
+            vars["HTTP_PROXY"] = endpoint
+            vars["HTTPS_PROXY"] = endpoint
+            vars["no_proxy"] = "localhost,127.0.0.1,::1"
+            vars["NO_PROXY"] = "localhost,127.0.0.1,::1"
+            return vars
+        default:
+            let dict =
+                systemProxy
+                ?? (CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any])
+                ?? [:]
+            if (dict["HTTPEnable"] as? NSNumber)?.intValue == 1,
+                let host = dict["HTTPProxy"] as? String, !host.isEmpty,
+                let port = (dict["HTTPPort"] as? NSNumber)?.intValue, port > 0
+            {
+                let endpoint = "http://\(host):\(port)"
+                vars["http_proxy"] = endpoint
+                vars["HTTP_PROXY"] = endpoint
+            }
+            if (dict["HTTPSEnable"] as? NSNumber)?.intValue == 1,
+                let host = dict["HTTPSProxy"] as? String, !host.isEmpty,
+                let port = (dict["HTTPSPort"] as? NSNumber)?.intValue, port > 0
+            {
+                let endpoint = "http://\(host):\(port)"
+                vars["https_proxy"] = endpoint
+                vars["HTTPS_PROXY"] = endpoint
+            }
+            if (dict["SOCKSEnable"] as? NSNumber)?.intValue == 1,
+                let host = dict["SOCKSProxy"] as? String, !host.isEmpty,
+                let port = (dict["SOCKSPort"] as? NSNumber)?.intValue, port > 0
+            {
+                let endpoint = "socks5h://\(host):\(port)"
+                vars["all_proxy"] = endpoint
+                vars["ALL_PROXY"] = endpoint
+                if vars["http_proxy"] == nil {
+                    vars["http_proxy"] = endpoint
+                    vars["HTTP_PROXY"] = endpoint
+                }
+                if vars["https_proxy"] == nil {
+                    vars["https_proxy"] = endpoint
+                    vars["HTTPS_PROXY"] = endpoint
+                }
+            }
+            if let exceptions = dict["ExceptionsList"] as? [String], !exceptions.isEmpty {
+                let cleaned = exceptions.map { $0.hasPrefix("*.") ? String($0.dropFirst()) : $0 }
+                    .joined(separator: ",")
+                vars["no_proxy"] = cleaned
+                vars["NO_PROXY"] = cleaned
+            }
+            return vars
+        }
+    }
+
+    private static func subprocessEnv(autoUpdate: Bool, settings: Settings = Settings()) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
-        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let localBin = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin").path
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(localBin):/usr/bin:/bin:/usr/sbin:/sbin"
         env["HOMEBREW_NO_ASK"] = "1"
         env["HOMEBREW_NO_ENV_HINTS"] = "1"
+        env["HOMEBREW_CURL_RETRIES"] = "3"
         if !autoUpdate {
             env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
         } else {
             env.removeValue(forKey: "HOMEBREW_NO_AUTO_UPDATE")
+        }
+        for key in [
+            "http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+            "NO_PROXY",
+        ] {
+            env.removeValue(forKey: key)
+        }
+        for (k, v) in proxyEnvironment(for: settings) {
+            env[k] = v
         }
         return env
     }
@@ -909,11 +1083,11 @@ package enum Installer {
         }
     }
 
-    private static func queryCaskVersion(brew: String, cask: String) async -> String? {
+    private static func queryCaskVersion(brew: String, cask: String, settings: Settings) async -> String? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: brew)
         proc.arguments = ["info", "--json=v2", "--cask", cask]
-        proc.environment = subprocessEnv(autoUpdate: false)
+        proc.environment = subprocessEnv(autoUpdate: false, settings: settings)
         let pipe = Pipe()
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = pipe
@@ -945,13 +1119,15 @@ package enum Installer {
     ) async throws {
         let lock = try home.lock("installer")
         defer { lock.unlock() }
+        let settings = (try? home.settings()) ?? Settings()
         var installedVersion = f.release?.version ?? ""
         switch f.upgradeMethod {
         case .homebrewCask(let cask):
             guard let brew = findExecutable("brew") else { throw Problem("Homebrew not found") }
             let appURL = URL(fileURLWithPath: f.app.path)
             try await runSubprocess(
-                exe: brew, args: ["upgrade", "--cask", "--greedy", cask], env: subprocessEnv(autoUpdate: false),
+                exe: brew, args: ["upgrade", "--cask", "--greedy", cask],
+                env: subprocessEnv(autoUpdate: false, settings: settings),
                 summary: "brew upgrade --cask --greedy " + cask, status: status)
             status("正在验证更新后的本机版本…")
             var after = Scanner.inspect(appURL, brew: Scanner.brewApps())
@@ -961,20 +1137,21 @@ package enum Installer {
             }
             if !changed(after) {
                 status("正在核对 Homebrew 最新配方版本…")
-                var formulaVer = await queryCaskVersion(brew: brew, cask: cask)
+                var formulaVer = await queryCaskVersion(brew: brew, cask: cask, settings: settings)
                 if formulaVer == nil || formulaVer?.compared(to: f.app.version) != .orderedDescending {
                     try await runSubprocess(
                         exe: brew, args: ["upgrade", "--cask", "--greedy", cask],
-                        env: subprocessEnv(autoUpdate: true),
+                        env: subprocessEnv(autoUpdate: true, settings: settings),
                         summary: "正在同步 Homebrew 配方并更新 " + cask, status: status)
                     after = Scanner.inspect(appURL, brew: Scanner.brewApps())
                     if !changed(after) {
-                        formulaVer = await queryCaskVersion(brew: brew, cask: cask)
+                        formulaVer = await queryCaskVersion(brew: brew, cask: cask, settings: settings)
                     }
                 }
                 if !changed(after), let fv = formulaVer, fv.compared(to: f.app.version) == .orderedDescending {
                     try await runSubprocess(
-                        exe: brew, args: ["reinstall", "--cask", cask], env: subprocessEnv(autoUpdate: false),
+                        exe: brew, args: ["reinstall", "--cask", cask],
+                        env: subprocessEnv(autoUpdate: false, settings: settings),
                         summary: "brew reinstall --cask " + cask + " (\(fv))", status: status)
                     after = Scanner.inspect(appURL, brew: Scanner.brewApps())
                 }
@@ -989,10 +1166,11 @@ package enum Installer {
         case .homebrewFormula(let formula):
             guard let brew = findExecutable("brew") else { throw Problem("Homebrew not found") }
             try await runSubprocess(
-                exe: brew, args: ["upgrade", formula], env: subprocessEnv(autoUpdate: false),
+                exe: brew, args: ["upgrade", formula],
+                env: subprocessEnv(autoUpdate: false, settings: settings),
                 summary: "brew upgrade " + formula, status: status)
             func newestFormula() -> String? {
-                Scanner.tools((try? home.settings()) ?? Settings())
+                Scanner.tools(settings)
                     .filter { $0.bundle == f.app.bundle }
                     .map(\.version)
                     .max { $0.compared(to: $1) == .orderedAscending }
@@ -1000,7 +1178,8 @@ package enum Installer {
             var newest = newestFormula()
             if newest?.compared(to: f.app.version) != .orderedDescending {
                 try await runSubprocess(
-                    exe: brew, args: ["upgrade", formula], env: subprocessEnv(autoUpdate: true),
+                    exe: brew, args: ["upgrade", formula],
+                    env: subprocessEnv(autoUpdate: true, settings: settings),
                     summary: "正在同步 Homebrew 配方并更新 " + formula, status: status)
                 newest = newestFormula()
             }
@@ -1011,18 +1190,46 @@ package enum Installer {
         case .npmGlobal(let pkg):
             guard let npm = findExecutable("npm") else { throw Problem("npm not found") }
             try await runSubprocess(
-                exe: npm, args: ["install", "-g", pkg + "@latest"], env: subprocessEnv(autoUpdate: false),
+                exe: npm, args: ["install", "-g", pkg + "@latest"],
+                env: subprocessEnv(autoUpdate: false, settings: settings),
                 summary: "npm install -g " + pkg + "@latest", status: status)
-            let after = Scanner.tools((try? home.settings()) ?? Settings()).first { $0.bundle == f.app.bundle }?
-                .version
+            let after = Scanner.tools(settings).first { $0.bundle == f.app.bundle }?.version
             guard let after, after != f.app.version else {
                 throw Problem("npm 全局包版本未变化（仍为 \(f.app.version)）")
             }
             installedVersion = after
+        case .selfUpdateCLI(let tool):
+            let env = subprocessEnv(autoUpdate: false, settings: settings)
+            switch tool {
+            case "uv":
+                let exe = fm.isExecutableFile(atPath: f.app.path) ? f.app.path : findExecutable("uv")
+                guard let exe else { throw Problem("uv not found") }
+                try await runSubprocess(
+                    exe: exe, args: ["self", "update"], env: env, summary: "uv self update", status: status)
+                if let after = Scanner.tools(settings).first(where: { $0.bundle == f.app.bundle })?.version,
+                    !after.isEmpty
+                {
+                    installedVersion = after
+                }
+            case "cua-driver":
+                guard let exe = findExecutable("cua-driver") else { throw Problem("cua-driver not found") }
+                try await runSubprocess(
+                    exe: exe, args: ["update", "--apply"], env: env, summary: "cua-driver update --apply",
+                    status: status)
+                try? await runSubprocess(
+                    exe: exe, args: ["skills", "update"], env: env, summary: "cua-driver skills update",
+                    status: status)
+                if let after = Scanner.inspect(URL(fileURLWithPath: f.app.path))?.version, !after.isEmpty {
+                    installedVersion = after
+                }
+            default:
+                throw Problem("Unsupported self-update CLI")
+            }
         case .masCLI(let trackId):
             guard let mas = findExecutable("mas") else { throw Problem("mas CLI not found") }
             try await runSubprocess(
-                exe: mas, args: ["upgrade", trackId], env: subprocessEnv(autoUpdate: false),
+                exe: mas, args: ["upgrade", trackId],
+                env: subprocessEnv(autoUpdate: false, settings: settings),
                 summary: "mas upgrade " + trackId, status: status)
         default:
             throw Problem("Unsupported local package manager")

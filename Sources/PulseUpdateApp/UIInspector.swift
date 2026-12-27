@@ -118,18 +118,6 @@ struct Inspector: View {
             return m.t(
                 "厂商标记为重要更新，建议优先查看说明并及时更新。", "Publisher marked this critical. Review the notes and update promptly.")
         }
-        if f.app.bundle == "com.trycua.driver" && f.status == .available {
-            return m.t(
-                "可在终端执行 cua-driver update --apply && cua-driver skills update 完成升级并同步技能包。",
-                "Run `cua-driver update --apply && cua-driver skills update` in Terminal to upgrade."
-            )
-        }
-        if f.app.bundle == "tool:uv" && f.status == .available {
-            return m.t(
-                "可在终端执行 uv self update 完成原地升级。",
-                "Run `uv self update` in Terminal to upgrade in place."
-            )
-        }
         if f.app.bundle == Catalog.codex {
             return m.t(
                 "公开清单不能证明本机灰度资格或模型权限。内置 CLI 只显示本机实测值。",
@@ -161,6 +149,15 @@ struct Inspector: View {
             return m.t(
                 "由 npm 全局管理（\(pkg)），可直接点击上方按钮在本地完成升级。",
                 "Managed globally by npm (\(pkg)). Click above to upgrade locally.")
+        case .selfUpdateCLI(let tool):
+            return m.t(
+                "支持应用内直接运行官方自更新（\(tool)），自动走当前代理完成原地升级。",
+                "Supports in-app official self-update (\(tool)) using your active proxy.")
+        case .downloadInstaller:
+            return m.t(
+                "来自公开渠道但未包含 Apple 正式公证签名，不自动静默替换；点击上方「下载安装包」将走代理下载至「下载」文件夹并在访达中定位，供你双击安装。",
+                "Unsigned open-source package; will not swap silently. Click Download to fetch it via your proxy into Downloads and reveal in Finder."
+            )
         case .masCLI:
             return m.t(
                 "已检测到本机 mas CLI，可直接点击上方按钮触发本地 App Store 升级。",
@@ -170,6 +167,18 @@ struct Inspector: View {
                 "由 Mac App Store 签名托管，点击上方按钮将直达系统商店更新面板。",
                 "Managed by Mac App Store. Click above to open the native App Store Updates panel.")
         case .manual:
+            if f.app.bundle == "com.trycua.driver" && f.status == .available {
+                return m.t(
+                    "未在 PATH 中检测到 cua-driver，可在终端执行 cua-driver update --apply && cua-driver skills update 完成升级。",
+                    "cua-driver not found in PATH. Run `cua-driver update --apply && cua-driver skills update` in Terminal."
+                )
+            }
+            if f.app.bundle == "tool:uv" && f.status == .available {
+                return m.t(
+                    "可在终端执行 uv self update 完成原地升级。",
+                    "Run `uv self update` in Terminal to upgrade in place."
+                )
+            }
             return m.t("当前已是最新或无可用直链安装包。", "Up to date or no direct installer package available.")
         }
     }
@@ -219,7 +228,7 @@ struct Inspector: View {
                             .foregroundStyle(c.text)
                             .lineLimit(1)
                     }
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         SemanticPill(
                             text: m.status(f),
                             foreground: isWarning
@@ -231,15 +240,26 @@ struct Inspector: View {
                                     ? c.accentSoft : (f.status == .current ? c.verifiedSoft : c.surfaceSubtle)),
                             dot: true
                         )
+                        .fixedSize(horizontal: true, vertical: false)
+                        if f.isFromGitHub {
+                            SemanticPill(
+                                text: "GitHub",
+                                foreground: c.secondary,
+                                background: c.surfaceSubtle
+                            )
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(f.githubRepo ?? "GitHub Releases")
+                        }
                         if f.upgradeMethod.isLocalInstall {
                             SemanticPill(
                                 text: m.upgradeMethodLabel(f),
                                 foreground: c.verified,
                                 background: c.verifiedSoft
                             )
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    Text(f.app.bundle + " · " + m.channel(f.app))
+                    Text(f.app.bundle + " · " + m.channelLabel(f))
                         .font(.system(size: 12))
                         .foregroundStyle(c.secondary)
                         .lineLimit(1)
@@ -353,7 +373,7 @@ struct Inspector: View {
                         loading: true
                     ) {}
                 } else if isActive {
-                    if f.upgradeMethod.isPackageDownload {
+                    if f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly {
                         PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .regular) {
                             m.cancel(f.id, pause: true)
                         }
@@ -383,6 +403,17 @@ struct Inspector: View {
                         ink: c,
                         title: m.t("立即下载并更新", "Download & update"),
                         icon: "arrow.down.circle.fill",
+                        kind: .primary,
+                        size: .regular,
+                        disabled: m.installing || m.quittingAppId != nil
+                    ) {
+                        m.startUpgrade(f)
+                    }
+                } else if f.upgradeMethod.isDownloadOnly {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("下载安装包", "Download installer"),
+                        icon: "arrow.down.doc.fill",
                         kind: .primary,
                         size: .regular,
                         disabled: m.installing || m.quittingAppId != nil
@@ -458,7 +489,7 @@ struct Inspector: View {
                 }
             } else if isActive {
                 VStack(alignment: .leading, spacing: 5) {
-                    if f.upgradeMethod.isPackageDownload {
+                    if f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly {
                         ActivityProgressBar(
                             ink: c,
                             value: m.stageProgress > 0 ? m.stageProgress : nil,
@@ -491,9 +522,10 @@ struct Inspector: View {
                         .lineLimit(1)
                 }
             } else if let text = m.outcomes[f.id], !text.isEmpty {
+                let saved = text.hasPrefix("已保存") || text.hasPrefix("Saved to Downloads")
                 Text(text)
                     .font(.system(size: 12))
-                    .foregroundStyle(staged != nil ? c.verified : c.warning)
+                    .foregroundStyle((staged != nil || saved) ? c.verified : c.warning)
             }
         }
     }
@@ -548,6 +580,9 @@ struct Inspector: View {
                     if let time = f.checked {
                         metaRow(m.t("检查时间", "Last checked"), DateFormatHelper.stamp(time, zh: m.zh), mono: false)
                     }
+                }
+                if let repo = f.githubRepo {
+                    metaRow(m.t("GitHub 仓库", "GitHub repo"), repo, mono: true)
                 }
                 if f.app.installed {
                     metaRow(m.t("系统架构", "Architecture"), f.app.arch, mono: true)

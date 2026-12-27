@@ -278,6 +278,12 @@ private struct PopoverAppRow: View {
                         foreground: c.verified,
                         background: c.verifiedSoft
                     )
+                } else if f.upgradeMethod.isDownloadOnly {
+                    SemanticPill(
+                        text: m.t("可下载", "Download"),
+                        foreground: c.accentText,
+                        background: c.accentSoft
+                    )
                 } else {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 10.5, weight: .semibold))

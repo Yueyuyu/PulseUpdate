@@ -236,3 +236,82 @@ import Testing
     #expect(cuaProbes.first?.kind == "github_tag")
     #expect(cuaProbes.first?.field == "cua-driver-rs-v")
 }
+
+@Test func proxyBridgingAndGitHubUpgradeRouting() throws {
+    var directSettings = Settings()
+    directSettings.proxy = "direct"
+    #expect(
+        Installer.proxyEnvironment(
+            for: directSettings, systemProxy: ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": 7890]
+        ).isEmpty)
+
+    var customSettings = Settings()
+    customSettings.proxy = "custom"
+    customSettings.proxyHost = "127.0.0.1"
+    customSettings.proxyPort = 7897
+    let customEnv = Installer.proxyEnvironment(for: customSettings)
+    #expect(customEnv["https_proxy"] == "http://127.0.0.1:7897")
+    #expect(customEnv["HTTPS_PROXY"] == "http://127.0.0.1:7897")
+    #expect(customEnv["no_proxy"] == "localhost,127.0.0.1,::1")
+
+    let systemEnv = Installer.proxyEnvironment(
+        for: Settings(),
+        systemProxy: [
+            "HTTPEnable": 1,
+            "HTTPProxy": "127.0.0.1",
+            "HTTPPort": 7890,
+            "HTTPSEnable": 1,
+            "HTTPSProxy": "127.0.0.1",
+            "HTTPSPort": 7890,
+            "SOCKSEnable": 1,
+            "SOCKSProxy": "127.0.0.1",
+            "SOCKSPort": 7890,
+            "ExceptionsList": ["*.local", "127.0.0.1", "localhost"],
+        ]
+    )
+    #expect(systemEnv["http_proxy"] == "http://127.0.0.1:7890")
+    #expect(systemEnv["https_proxy"] == "http://127.0.0.1:7890")
+    #expect(systemEnv["all_proxy"] == "socks5h://127.0.0.1:7890")
+    #expect(systemEnv["no_proxy"] == ".local,127.0.0.1,localhost")
+
+    let socksOnly = Installer.proxyEnvironment(
+        for: Settings(),
+        systemProxy: [
+            "SOCKSEnable": 1,
+            "SOCKSProxy": "127.0.0.1",
+            "SOCKSPort": 1080,
+        ]
+    )
+    #expect(socksOnly["all_proxy"] == "socks5h://127.0.0.1:1080")
+    #expect(socksOnly["https_proxy"] == "socks5h://127.0.0.1:1080")
+
+    let unsignedApp = App(
+        name: "FlClash", bundle: "com.follow.clash", path: "/Applications/FlClash.app",
+        version: "0.9.6", team: "", owner: .unknown, github: "chen08209/FlClash")
+    let ghRelease = Release(
+        version: "0.9.7",
+        url: "https://github.com/chen08209/FlClash/releases/download/v0.9.7/FlClash-0.9.7-macos-arm64.dmg")
+    let ghFinding = Finding(
+        app: unsignedApp, status: .available, release: ghRelease,
+        page: "https://github.com/chen08209/FlClash/releases/tag/v0.9.7",
+        sources: [Evidence(origin: "github_release", host: "api.github.com", code: "200", version: "0.9.7")],
+        checked: Date())
+    #expect(ghFinding.isFromGitHub)
+    #expect(ghFinding.githubRepo == "chen08209/FlClash")
+    #expect(ghFinding.upgradeMethod == .downloadInstaller)
+    #expect(ghFinding.upgradeMethod.isDownloadOnly)
+    #expect(ghFinding.upgradeMethod.canEnqueue)
+    #expect(!ghFinding.upgradeMethod.isLocalInstall)
+
+    let uvApp = App(
+        name: "uv", bundle: "tool:uv", path: "/bin/sh", version: "0.13.12", owner: .tool, github: "astral-sh/uv")
+    let uvFinding = Finding(
+        app: uvApp, status: .available, release: Release(version: "0.14.0"),
+        page: "https://github.com/astral-sh/uv/releases/tag/0.14.0",
+        sources: [Evidence(origin: "github_release", host: "api.github.com", code: "200", version: "0.14.0")],
+        checked: Date())
+    #expect(uvFinding.isFromGitHub)
+    #expect(uvFinding.githubRepo == "astral-sh/uv")
+    #expect(uvFinding.upgradeMethod == .selfUpdateCLI("uv"))
+    #expect(uvFinding.upgradeMethod.isLocalInstall)
+}

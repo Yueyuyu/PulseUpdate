@@ -216,13 +216,22 @@ enum Page: String, CaseIterable {
         switch f.upgradeMethod {
         case .verifiedPackage: t("官方核验包", "Verified")
         case .signedDirect: t("官方直装", "Direct")
-        case .homebrewCask: "Homebrew"
-        case .homebrewFormula: "Homebrew"
+        case .homebrewCask, .homebrewFormula: "Homebrew"
         case .npmGlobal: "npm"
+        case .selfUpdateCLI: t("官方自更新", "Self-update")
         case .masCLI: "App Store (mas)"
+        case .downloadInstaller:
+            f.isFromGitHub ? t("开源未公证 · 可直下", "Open-source · Download") : t("官网安装包", "Installer")
         case .appStore: "App Store"
-        case .manual: channel(f.app)
+        case .manual: channelLabel(f)
         }
+    }
+    func channelLabel(_ f: Finding) -> String {
+        if f.isFromGitHub {
+            if f.app.owner == .unknown { return t("GitHub 开源 · 未公证", "GitHub · Unsigned") }
+            if f.app.owner == .tool { return t("GitHub 工具", "GitHub tool") }
+        }
+        return channel(f.app)
     }
     func openAppStoreUpdates() {
         guard !testing, let url = URL(string: "macappstore://showUpdatesPage") else { return }
@@ -359,6 +368,30 @@ enum Page: String, CaseIterable {
             return t(
                 "当前文件系统不支持原子替换应用包，请手动通过官网更新。",
                 "Atomic bundle swap is unavailable on this volume. Update manually."
+            )
+        }
+        if raw.contains("curl: (7)") || raw.contains("Could not connect to server") {
+            return t(
+                "无法连接下载服务器（curl 7），请确认代理运行正常或在「设置 → 网络与来源」核对代理配置后重试。",
+                "Cannot connect to download server (curl 7). Check your proxy in Settings → Network and retry."
+            )
+        }
+        if raw.contains("curl: (28)") || raw.contains("timed out") {
+            return t(
+                "下载连接超时，请检查网络或代理节点后重试。",
+                "Download timed out. Check your network or proxy node and retry."
+            )
+        }
+        if raw.contains("curl: (35)") || raw.contains("curl: (56)") || raw.contains("Connection reset") {
+            return t(
+                "下载连接被中断（TLS/网络重置），请切换代理节点或点击重试。",
+                "Download connection was reset. Switch proxy node or retry."
+            )
+        }
+        if raw.contains("Download failed for") {
+            return t(
+                "Homebrew 下载资源失败，多为代理节点波动或上游暂不可达，请检查代理后重试。",
+                "Homebrew download failed. Check proxy connectivity and retry."
             )
         }
         return raw

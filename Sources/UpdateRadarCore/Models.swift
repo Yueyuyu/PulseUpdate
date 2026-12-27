@@ -233,14 +233,17 @@ package enum UpgradeMethod: Equatable, Sendable {
     case homebrewCask(String)
     case homebrewFormula(String)
     case npmGlobal(String)
+    case selfUpdateCLI(String)
     case masCLI(String)
+    case downloadInstaller
     case appStore
     case manual
 
     package var isLocalInstall: Bool {
         switch self {
-        case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .masCLI: true
-        case .appStore, .manual: false
+        case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .selfUpdateCLI, .masCLI:
+            true
+        case .downloadInstaller, .appStore, .manual: false
         }
     }
 
@@ -250,6 +253,10 @@ package enum UpgradeMethod: Equatable, Sendable {
         default: false
         }
     }
+
+    package var isDownloadOnly: Bool { self == .downloadInstaller }
+
+    package var canEnqueue: Bool { isLocalInstall || isDownloadOnly }
 }
 package struct Evidence: Codable, Sendable {
     package var origin: String, host: String, code: String, version = "", detail = ""
@@ -267,6 +274,23 @@ package struct Finding: Codable, Identifiable, Sendable {
             !app.team.isEmpty, !r.url.isEmpty
         else { return false }
         return Catalog.trustedPackage(app, r)
+    }
+    package var isFromGitHub: Bool {
+        sources.contains { $0.origin == "github_release" || $0.origin == "github_tag" }
+            || page.hasPrefix("https://github.com/")
+            || app.bundle.hasPrefix("gh:")
+    }
+    package var githubRepo: String? {
+        if let repo = page.capture(#"^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)"#) {
+            return repo
+        }
+        if app.bundle.hasPrefix("gh:"),
+            let parsed = Catalog.parseGitHubWatch(String(app.bundle.dropFirst(3)))
+        {
+            return parsed.repo
+        }
+        if Catalog.validRepo(app.github) { return app.github }
+        return nil
     }
     package var upgradeMethod: UpgradeMethod {
         guard app.installed, !outdated, reason != "custom",
@@ -287,6 +311,12 @@ package struct Finding: Codable, Identifiable, Sendable {
             let pkg = String(app.bundle.dropFirst(4))
             if Catalog.validNpmPackage(pkg) { return .npmGlobal(pkg) }
         }
+        if app.bundle == "tool:uv", FileManager.default.isExecutableFile(atPath: app.path) {
+            return .selfUpdateCLI("uv")
+        }
+        if app.bundle == "com.trycua.driver", Installer.findExecutable("cua-driver") != nil {
+            return .selfUpdateCLI("cua-driver")
+        }
         if app.owner == .store {
             if !r.trackId.isEmpty, Installer.findExecutable("mas") != nil { return .masCLI(r.trackId) }
             return .appStore
@@ -300,6 +330,12 @@ package struct Finding: Codable, Identifiable, Sendable {
             })
         {
             return .signedDirect
+        }
+        if [.unknown, .independent, .vendor, .helper, .brew, .subscription].contains(app.owner),
+            let u = URL(string: r.url), HTTP.permitted(u),
+            ["dmg", "zip"].contains(u.pathExtension.lowercased())
+        {
+            return .downloadInstaller
         }
         return .manual
     }

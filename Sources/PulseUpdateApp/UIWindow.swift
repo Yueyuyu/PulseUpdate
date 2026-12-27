@@ -953,6 +953,15 @@ struct AppRow: View {
                             .foregroundStyle(c.text)
                             .lineLimit(1)
 
+                        if f.isFromGitHub {
+                            SemanticPill(
+                                text: "GitHub",
+                                foreground: c.secondary,
+                                background: c.surfaceSubtle
+                            )
+                            .help(f.githubRepo ?? "GitHub Releases")
+                        }
+
                         if f.release?.security == true && hasUpdate {
                             SemanticPill(
                                 text: m.t("安全", "Security"),
@@ -1080,7 +1089,7 @@ struct AppRow: View {
                 .padding(.leading, compact ? 46 : 50)
             } else if isActive {
                 VStack(alignment: .leading, spacing: 5) {
-                    if f.upgradeMethod.isPackageDownload {
+                    if f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly {
                         ActivityProgressBar(
                             ink: c,
                             value: m.stageProgress > 0 ? m.stageProgress : nil,
@@ -1117,9 +1126,10 @@ struct AppRow: View {
                 }
                 .padding(.leading, compact ? 46 : 50)
             } else if let outcome, !outcome.isEmpty, m.page == .overview, staged == nil {
+                let saved = outcome.hasPrefix("已保存") || outcome.hasPrefix("Saved to Downloads")
                 Text(outcome)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(c.warning)
+                    .foregroundStyle(saved ? c.verified : c.warning)
                     .padding(.leading, compact ? 46 : 48)
             }
         }
@@ -1142,6 +1152,8 @@ struct AppRow: View {
         .contextMenu {
             if f.upgradeMethod.isLocalInstall {
                 Button(m.t("立即本地更新", "Update locally")) { m.startUpgrade(f) }
+            } else if f.upgradeMethod.isDownloadOnly {
+                Button(m.t("下载官方安装包", "Download installer")) { m.startUpgrade(f) }
             }
             Button(m.t("检查此应用", "Check this app")) { m.refresh(online: true, only: f.id) }
             Button(m.t("切换星标", "Toggle star")) { m.star(f.id) }
@@ -1252,7 +1264,7 @@ struct AppRow: View {
                                         ? c.accentText : (f.status == .current ? c.verified : c.secondary))
                             )
                     }
-                    Text(m.channel(f.app))
+                    Text(m.channelLabel(f))
                         .font(.system(size: 11.5))
                         .foregroundStyle(c.tertiary)
                 }
@@ -1304,7 +1316,7 @@ struct AppRow: View {
             ) {}
         } else if isActive {
             HStack(spacing: 5) {
-                if f.upgradeMethod.isPackageDownload {
+                if f.upgradeMethod.isPackageDownload || f.upgradeMethod.isDownloadOnly {
                     PulseButton(ink: c, title: m.t("暂停", "Pause"), kind: .secondary, size: .small) {
                         m.cancel(f.id, pause: true)
                     }
@@ -1336,7 +1348,8 @@ struct AppRow: View {
             }
         } else {
             switch f.upgradeMethod {
-            case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .masCLI:
+            case .verifiedPackage, .signedDirect, .homebrewCask, .homebrewFormula, .npmGlobal, .selfUpdateCLI,
+                .masCLI:
                 let label =
                     m.paused.contains(f.id)
                     ? m.t("继续", "Resume")
@@ -1345,6 +1358,25 @@ struct AppRow: View {
                     ink: c,
                     title: label,
                     icon: m.paused.contains(f.id) ? "play.fill" : "arrow.down.circle",
+                    kind: .subtle,
+                    size: .small,
+                    fixedWidth: buttonWidth,
+                    disabled: m.installing || m.quittingAppId != nil
+                ) {
+                    m.startUpgrade(f)
+                }
+            case .downloadInstaller:
+                let saved =
+                    m.outcomes[f.id]?.hasPrefix("已保存") == true
+                    || m.outcomes[f.id]?.hasPrefix("Saved to Downloads") == true
+                let label =
+                    m.paused.contains(f.id)
+                    ? m.t("继续", "Resume")
+                    : (saved ? m.t("重下", "Again") : m.t("下载", "Download"))
+                PulseButton(
+                    ink: c,
+                    title: label,
+                    icon: "arrow.down.doc",
                     kind: .subtle,
                     size: .small,
                     fixedWidth: buttonWidth,
