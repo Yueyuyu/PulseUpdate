@@ -117,24 +117,44 @@ enum Parser {
                             : ""
                         return (lower, link, size, sha256)
                     }
-                    let preferred: (String, String, Int64, String)? =
+                    let isStable = !v.contains("-")
+                    let cleanPool = candidates.filter {
+                        !$0.0.contains("plugin") && !$0.0.contains("portable")
+                            && (!isStable
+                                || (!$0.0.contains("-beta") && !$0.0.contains("-alpha") && !$0.0.contains("-rc")
+                                    && !$0.0.contains("nightly")))
+                    }
+                    let pool = cleanPool.isEmpty ? candidates : cleanPool
+                    func pick(from list: [(String, String, Int64, String)]) -> (String, String, Int64, String)? {
                         if Catalog.silicon {
-                            candidates.first { $0.0.contains("arm64") || $0.0.contains("aarch64") }
-                                ?? candidates.first { $0.0.contains("universal") }
-                                ?? candidates.first {
+                            return list.first {
+                                $0.0.hasSuffix(".dmg") && ($0.0.contains("arm64") || $0.0.contains("aarch64"))
+                            }
+                                ?? list.first { $0.0.contains("arm64") || $0.0.contains("aarch64") }
+                                ?? list.first { $0.0.hasSuffix(".dmg") && $0.0.contains("universal") }
+                                ?? list.first { $0.0.contains("universal") }
+                                ?? list.first {
                                     $0.0.hasSuffix(".dmg") && !$0.0.contains("x64") && !$0.0.contains("amd64")
                                         && !$0.0.contains("intel")
                                 }
                         } else {
-                            candidates.first {
-                                $0.0.contains("x64") || $0.0.contains("x86_64") || $0.0.contains("amd64")
-                                    || $0.0.contains("intel")
+                            return list.first {
+                                $0.0.hasSuffix(".dmg")
+                                    && ($0.0.contains("x64") || $0.0.contains("x86_64") || $0.0.contains("amd64")
+                                        || $0.0.contains("intel"))
                             }
-                                ?? candidates.first { $0.0.contains("universal") }
-                                ?? candidates.first {
+                                ?? list.first {
+                                    $0.0.contains("x64") || $0.0.contains("x86_64") || $0.0.contains("amd64")
+                                        || $0.0.contains("intel")
+                                }
+                                ?? list.first { $0.0.hasSuffix(".dmg") && $0.0.contains("universal") }
+                                ?? list.first { $0.0.contains("universal") }
+                                ?? list.first {
                                     $0.0.hasSuffix(".dmg") && !$0.0.contains("arm64") && !$0.0.contains("aarch64")
                                 }
                         }
+                    }
+                    let preferred = pick(from: pool) ?? pick(from: candidates)
                     if let best = preferred {
                         r.url = best.1
                         r.size = best.2

@@ -19,7 +19,7 @@ package struct ScanProgress: Sendable {
 }
 
 package enum Radar {
-    static let parserRevision = 8
+    static let parserRevision = 9
 
     static func hydrateFromHTTPCache(
         _ finding: Finding, _ settings: Settings, _ db: Store, _ extra: Recipe?

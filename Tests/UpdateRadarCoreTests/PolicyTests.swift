@@ -409,4 +409,24 @@ import Testing
     #expect(uvFinding.githubRepo == "astral-sh/uv")
     #expect(uvFinding.upgradeMethod == .selfUpdateCLI("uv"))
     #expect(uvFinding.upgradeMethod.isLocalInstall)
+
+    // Stable GitHub releases prefer non-beta, non-portable DMG over alphabetically earlier beta/portable assets
+    let dbxPayload = Data(
+        """
+        [{
+          "tag_name": "v0.6.85",
+          "draft": false,
+          "prerelease": false,
+          "assets": [
+            {"name": "dbx-jdbc-plugin-latest.zip", "size": 1000, "browser_download_url": "https://github.com/t8y2/dbx/releases/download/v0.6.85/dbx-jdbc-plugin-latest.zip"},
+            {"name": "DBX_0.6.85-beta.20261224.1_\(Catalog.silicon ? "arm64" : "x64").dmg", "size": 48829959, "browser_download_url": "https://github.com/t8y2/dbx/releases/download/v0.6.85/DBX_0.6.85-beta.20261224.1_\(Catalog.silicon ? "arm64" : "x64").dmg"},
+            {"name": "DBX_0.6.85_\(Catalog.silicon ? "arm64" : "x64")-portable.zip", "size": 46550860, "browser_download_url": "https://github.com/t8y2/dbx/releases/download/v0.6.85/DBX_0.6.85_\(Catalog.silicon ? "arm64" : "x64")-portable.zip"},
+            {"name": "DBX_0.6.85_\(Catalog.silicon ? "arm64" : "x64").dmg", "size": 48829959, "browser_download_url": "https://github.com/t8y2/dbx/releases/download/v0.6.85/DBX_0.6.85_\(Catalog.silicon ? "arm64" : "x64").dmg"}
+          ]
+        }]
+        """.utf8)
+    let dbxRel = try Parser.read(
+        dbxPayload, probe: Probe("github_release", "https://api.github.com/repos/t8y2/dbx/releases?per_page=15"),
+        app: sample(), policy: Policy())
+    #expect(dbxRel.url.hasSuffix("/DBX_0.6.85_\(Catalog.silicon ? "arm64" : "x64").dmg"))
 }
