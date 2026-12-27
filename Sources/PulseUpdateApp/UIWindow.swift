@@ -325,9 +325,11 @@ struct Dashboard: View {
                     .lineLimit(1)
 
                 Text(
-                    m.lastCheck.map {
+                    (m.lastCheck.map {
                         m.t("上次检查 ", "Checked ") + DateFormatHelper.stamp($0, zh: m.zh)
-                    } ?? m.t("尚未联网检查 · 仅本机扫描", "Local scan only · not checked online")
+                    } ?? m.t("尚未联网检查 · 仅本机扫描", "Local scan only · not checked online"))
+                        + (m.config.watchlistOnly
+                            ? m.t(" · 专注清单 \(m.stars.count) 项", " · Watchlist \(m.stars.count)") : "")
                 )
                 .font(.system(size: 11.5))
                 .monospacedDigit()
@@ -489,6 +491,38 @@ struct Dashboard: View {
         VStack(alignment: .leading, spacing: 14) {
             if m.page == .stars {
                 Subscriptions()
+            }
+
+            if m.page == .overview && m.config.watchlistOnly {
+                HStack(spacing: 10) {
+                    Image(systemName: "star.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(c.accent)
+                    Text(
+                        m.t(
+                            "专注清单模式：仅检测与展示你关注的 \(m.stars.count) 项应用与工具",
+                            "Watchlist-only: monitoring \(m.stars.count) watched apps & tools"
+                        )
+                    )
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(c.secondary)
+                    Spacer(minLength: 8)
+                    PulseButton(
+                        ink: c,
+                        title: m.t("管理关注", "Manage"),
+                        kind: .subtle,
+                        size: .small
+                    ) {
+                        m.go(.stars)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(c.surfaceSubtle, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(c.line, lineWidth: 1)
+                )
             }
 
             let filterOptions = pageFilterOptions()
@@ -745,10 +779,15 @@ struct Dashboard: View {
                 title: m.lastCheck == nil
                     ? m.t("开始检查软件更新", "Ready to check updates")
                     : m.t("所有应用均已核对完成", "No confirmed updates"),
-                subtitle: m.t(
-                    "点击「立即检查」访问各软件官方公开来源，也可以在「全部应用」查看本机版本与签名。",
-                    "Check official publisher feeds or browse installed versions in Library."
-                ),
+                subtitle: m.config.watchlistOnly
+                    ? m.t(
+                        "你关注的 \(m.stars.count) 项应用与工具均已核对完成；可在「我的关注」或「全部应用」增删清单。",
+                        "All \(m.stars.count) watched apps & tools are up to date. Edit your list in Watchlist or Library."
+                    )
+                    : m.t(
+                        "点击「立即检查」访问各软件官方公开来源，也可以在「全部应用」查看本机版本与签名。",
+                        "Check official publisher feeds or browse installed versions in Library."
+                    ),
                 actionTitle: m.busy ? m.t("正在检查更新…", "Checking…") : m.t("立即检查", "Check now"),
                 actionLoading: m.busy
             ) {
@@ -894,7 +933,7 @@ struct AppRow: View {
     var body: some View {
         let c = m.ink
         let isSelected = m.selected == f.id
-        let isStarred = m.config.policy(f.id).star
+        let isStarred = m.config.watched(f.app)
         let isActive = m.active == f.id
         let isInstalling = m.installingId == f.id
         let isQuitting = m.quittingAppId == f.id

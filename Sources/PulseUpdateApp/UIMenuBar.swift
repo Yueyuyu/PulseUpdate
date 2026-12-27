@@ -11,8 +11,8 @@ struct MenuBarPopover: View {
 
     private var visibleUpdates: [Finding] {
         m.updates
-            .filter { !m.config.focus || m.config.policy($0.id).star }
-            .sorted { m.config.policy($0.id).star && !m.config.policy($1.id).star }
+            .filter { !m.config.focus || m.config.watched($0.app) }
+            .sorted { m.config.watched($0.app) && !m.config.watched($1.app) }
     }
 
     var body: some View {
@@ -236,7 +236,7 @@ private struct PopoverAppRow: View {
 
     var body: some View {
         let c = m.ink
-        let starred = m.config.policy(f.id).star
+        let starred = m.config.watched(f.app)
 
         Button(action: action) {
             HStack(spacing: 10) {

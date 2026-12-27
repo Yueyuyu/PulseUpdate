@@ -31,7 +31,7 @@ extension WindowController {
             { m.star(row.id) }
             await m.save?.value
             let settings = try m.home.settings()
-            guard m.stars.allSatisfy({ settings.policy($0.id).star }) else { throw Problem("Settings persistence") }
+            guard m.stars.allSatisfy({ settings.watched($0.app) }) else { throw Problem("Settings persistence") }
 
             func shot(_ name: String, _ width: Int = 840, _ height: Int = 620) async throws {
                 update()

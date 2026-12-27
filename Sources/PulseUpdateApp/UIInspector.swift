@@ -30,9 +30,9 @@ struct InspectorPane: View {
 
                 SymbolButton(
                     ink: c,
-                    sign: m.config.policy(f.id).star ? "star.fill" : "star",
-                    hint: m.t("星标", "Star"),
-                    active: m.config.policy(f.id).star,
+                    sign: m.config.watched(f.app) ? "star.fill" : "star",
+                    hint: m.t("关注", "Watch"),
+                    active: m.config.watched(f.app),
                     size: 26
                 ) {
                     m.star(f.id)
@@ -117,6 +117,18 @@ struct Inspector: View {
         if f.release?.security == true {
             return m.t(
                 "厂商标记为重要更新，建议优先查看说明并及时更新。", "Publisher marked this critical. Review the notes and update promptly.")
+        }
+        if f.app.bundle == "com.trycua.driver" && f.status == .available {
+            return m.t(
+                "可在终端执行 cua-driver update --apply && cua-driver skills update 完成升级并同步技能包。",
+                "Run `cua-driver update --apply && cua-driver skills update` in Terminal to upgrade."
+            )
+        }
+        if f.app.bundle == "tool:uv" && f.status == .available {
+            return m.t(
+                "可在终端执行 uv self update 完成原地升级。",
+                "Run `uv self update` in Terminal to upgrade in place."
+            )
         }
         if f.app.bundle == Catalog.codex {
             return m.t(
@@ -239,9 +251,9 @@ struct Inspector: View {
                 if !embedded {
                     SymbolButton(
                         ink: c,
-                        sign: p.star ? "star.fill" : "star",
-                        hint: m.t("星标", "Star"),
-                        active: p.star
+                        sign: m.config.watched(f.app) ? "star.fill" : "star",
+                        hint: m.t("关注", "Watch"),
+                        active: m.config.watched(f.app)
                     ) {
                         m.star(f.id)
                     }
@@ -783,6 +795,10 @@ struct Inspector: View {
                     }
                 }
             }
+
+            if f.app.installed && f.app.owner != .managed {
+                CustomSourceBinder(f: f)
+            }
         }
     }
 
@@ -1009,24 +1025,32 @@ struct Subscriptions: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2.5) {
-                    Text(m.t("独立订阅与关注目录", "Watch catalog & GitHub releases"))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(c.text)
+                    HStack(spacing: 7) {
+                        Text(m.t("我的关注列表", "My Watchlist"))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(c.text)
+                        SemanticPill(
+                            text: m.t("\(m.stars.count) 项", "\(m.stars.count)"),
+                            foreground: c.accentText,
+                            background: c.accentSoft
+                        )
+                    }
                     Text(
                         m.t(
-                            "支持内置软件、开发 CLI 及任意 GitHub owner/repo，卸载后仍持续追踪。",
-                            "Track desktop apps, CLIs, or any GitHub owner/repo even when uninstalled.")
+                            "支持本机应用、Homebrew/npm 工具及 GitHub 仓库（含标签前缀）。",
+                            "Track local apps, Homebrew/npm tools, or GitHub repos (including tag prefixes)."
+                        )
                     )
                     .font(.system(size: 12))
                     .foregroundStyle(c.secondary)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Spacer(minLength: 8)
 
                 PulseButton(
                     ink: c,
-                    title: m.t("添加订阅", "Add watch"),
+                    title: m.t("添加关注", "Add watch"),
                     icon: "plus",
                     kind: .primary,
                     size: .regular,
@@ -1037,6 +1061,125 @@ struct Subscriptions: View {
                 .popover(isPresented: $pickerOpen, arrowEdge: .bottom) {
                     SubscriptionCatalogPopover(onClose: { pickerOpen = false })
                         .environmentObject(m)
+                }
+            }
+
+            Rectangle().fill(c.line).frame(height: 1)
+
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(m.t("仅监控与展示我的关注列表", "Monitor watchlist only"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(c.text)
+                    Text(
+                        m.t(
+                            "开启后，更新中心、自动检查与菜单栏只跟踪此列表中的项目",
+                            "Updates tab, background checks, and menu bar only track items in this list"
+                        )
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(c.secondary)
+                }
+                Spacer(minLength: 8)
+                Toggle(
+                    "",
+                    isOn: Binding(
+                        get: { m.config.watchlistOnly },
+                        set: { m.setWatchlistOnly($0, showToast: false) }
+                    )
+                )
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+        }
+    }
+}
+
+private struct CustomSourceBinder: View {
+    @EnvironmentObject var m: Desk
+    let f: Finding
+    @LocalState private var sourceInput = ""
+    @LocalState private var prefixInput = ""
+
+    private var existing: Recipe? { m.customRecipes[f.app.bundle] }
+
+    var body: some View {
+        let c = m.ink
+        SurfaceCard(ink: c, padding: 14) {
+            HStack {
+                Text(m.t("自定义更新源", "Custom update source"))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(c.text)
+                Spacer()
+                if existing != nil {
+                    SemanticPill(
+                        text: m.t("已绑定", "Bound"),
+                        foreground: c.verified,
+                        background: c.verifiedSoft,
+                        dot: true
+                    )
+                }
+            }
+
+            Text(
+                m.t(
+                    "为本机应用绑定 GitHub 仓库（如 trycua/cua）或 Homebrew Cask（如 cask:termius）；Monorepo 仓库可填标签前缀（如 cua-driver-rs-v）。",
+                    "Bind this app to a GitHub repo (owner/repo) or Homebrew Cask (cask:name), with an optional tag prefix for monorepos."
+                )
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(c.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if let existing {
+                Text(
+                    existing.source + ((existing.field ?? "").isEmpty ? "" : " · prefix: " + (existing.field ?? ""))
+                )
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(c.accentText)
+                .textSelection(.enabled)
+            }
+
+            HStack(spacing: 8) {
+                PulseTextField(
+                    ink: c,
+                    placeholder: m.t("owner/repo 或 cask:名", "owner/repo or cask:"),
+                    text: $sourceInput,
+                    monospaced: true
+                )
+                PulseTextField(
+                    ink: c,
+                    placeholder: m.t("标签前缀（选填）", "Prefix (opt)"),
+                    text: $prefixInput,
+                    monospaced: true
+                )
+                .frame(width: 118)
+            }
+
+            HStack(spacing: 8) {
+                PulseButton(
+                    ink: c,
+                    title: m.t("保存并检查", "Save & check"),
+                    icon: "checkmark.circle",
+                    kind: .primary,
+                    size: .small,
+                    disabled: sourceInput.trimmed.isEmpty || m.busy
+                ) {
+                    m.saveCustomSource(for: f, target: sourceInput, prefix: prefixInput)
+                    sourceInput = ""
+                    prefixInput = ""
+                }
+                if existing != nil {
+                    PulseButton(
+                        ink: c,
+                        title: m.t("清除绑定", "Remove"),
+                        kind: .danger,
+                        size: .small,
+                        disabled: m.busy
+                    ) {
+                        m.removeCustomSource(for: f)
+                    }
                 }
             }
         }
@@ -1056,17 +1199,32 @@ struct SubscriptionCatalogPopover: View {
     }
 
     private var entries: [CatalogEntry] {
-        let desktopIds = Catalog.builtins.keys.filter { !$0.hasPrefix("tool:") }.sorted {
-            Catalog.watch($0).name.localizedStandardCompare(Catalog.watch($1).name) == .orderedAscending
+        var map = [String: CatalogEntry]()
+        for f in m.apps where f.app.installed {
+            let isCLI =
+                f.app.owner == .tool || f.app.bundle.hasPrefix("tool:") || f.app.bundle.hasPrefix("npm:")
+                || f.app.bundle.hasPrefix("brew:")
+            map[f.app.bundle] = CatalogEntry(id: f.app.bundle, name: f.app.name, isCLI: isCLI, installedFinding: f)
         }
-        let cliIds = ["tool:agy", "npm:@openai/codex", "npm:@anthropic-ai/claude-code", "npm:@google/gemini-cli"]
-        let all = (desktopIds + cliIds).map { id in
-            CatalogEntry(
+        let builtinIds =
+            Array(Catalog.builtins.keys) + [
+                "npm:@openai/codex", "npm:@anthropic-ai/claude-code", "npm:@google/gemini-cli",
+                "npm:chrome-devtools-mcp", "npm:cf", "brew:gh",
+            ]
+        for id in builtinIds where map[id] == nil {
+            let isCLI = id.hasPrefix("tool:") || id.hasPrefix("npm:") || id.hasPrefix("brew:")
+            map[id] = CatalogEntry(
                 id: id,
                 name: Catalog.watch(id).name,
-                isCLI: id.hasPrefix("tool:") || id.hasPrefix("npm:"),
+                isCLI: isCLI,
                 installedFinding: m.apps.first { $0.app.bundle == id && $0.app.installed }
             )
+        }
+        let all = map.values.sorted { lhs, rhs in
+            if (lhs.installedFinding != nil) != (rhs.installedFinding != nil) {
+                return lhs.installedFinding != nil
+            }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
         let q = search.trimmed
         guard !q.isEmpty else { return all }
@@ -1075,14 +1233,33 @@ struct SubscriptionCatalogPopover: View {
         }
     }
 
-    private var validGitHubRepo: String? {
+    private var customWatchCandidate: (key: String, title: String, subtitle: String)? {
         let q = search.trimmed
-        return Catalog.validRepo(q) ? q : nil
+        guard !q.isEmpty else { return nil }
+        if q.hasPrefix("npm:"), Catalog.validWatch(q) {
+            return (q, q, m.t("订阅 npm 包最新版本", "Watch npm package"))
+        }
+        if q.hasPrefix("brew:"), Catalog.validWatch(q) {
+            return (q, q, m.t("订阅 Homebrew Formula 最新版本", "Watch Homebrew formula"))
+        }
+        if q.hasPrefix("gh:"), Catalog.validWatch(q) {
+            return (q, String(q.dropFirst(3)), m.t("订阅 GitHub 发布 / 标签前缀", "Watch GitHub releases / tag prefix"))
+        }
+        if Catalog.parseGitHubWatch(q) != nil {
+            return (
+                "gh:" + q,
+                q,
+                q.contains("#")
+                    ? m.t("订阅 GitHub Monorepo 定向标签前缀", "Watch GitHub monorepo tag prefix")
+                    : m.t("订阅 GitHub Releases 发布动态", "Watch GitHub Releases")
+            )
+        }
+        return nil
     }
 
     private func isWatched(_ entry: CatalogEntry) -> Bool {
         if m.config.watches.contains(entry.id) { return true }
-        if let f = entry.installedFinding, m.config.policy(f.id).star { return true }
+        if let f = entry.installedFinding, m.config.watched(f.app) { return true }
         return false
     }
 
@@ -1095,7 +1272,8 @@ struct SubscriptionCatalogPopover: View {
             VStack(spacing: 8) {
                 PulseSearchField(
                     ink: c,
-                    placeholder: m.t("搜索软件、CLI 或输入 owner/repo", "Search apps, CLIs, or owner/repo"),
+                    placeholder: m.t(
+                        "搜应用 / owner/repo[#前缀] / npm: / brew:", "Search app, owner/repo[#prefix], npm:, brew:"),
                     text: $search
                 )
             }
@@ -1106,19 +1284,19 @@ struct SubscriptionCatalogPopover: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    if let repo = validGitHubRepo {
+                    if let custom = customWatchCandidate {
                         Button {
-                            m.watch("gh:" + repo)
+                            m.watch(custom.key)
                             search = ""
                             onClose()
                         } label: {
                             HStack(spacing: 10) {
-                                CatalogIconBadge(id: "gh:" + repo, size: 28, ink: c)
+                                CatalogIconBadge(id: custom.key, size: 28, ink: c)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(repo)
+                                    Text(custom.title)
                                         .font(.system(size: 13, weight: .semibold, design: .monospaced))
                                         .foregroundStyle(c.text)
-                                    Text(m.t("订阅 GitHub Releases 发布动态", "Watch GitHub Releases"))
+                                    Text(custom.subtitle)
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(c.accentText)
                                 }
@@ -1146,7 +1324,11 @@ struct SubscriptionCatalogPopover: View {
                                 installed: entry.installedFinding,
                                 watched: isWatched(entry)
                             ) {
-                                m.watch(entry.id)
+                                if let f = entry.installedFinding {
+                                    if !m.config.watched(f.app) { m.star(f.id) }
+                                } else {
+                                    m.watch(entry.id)
+                                }
                                 onClose()
                             }
                         }
@@ -1162,24 +1344,29 @@ struct SubscriptionCatalogPopover: View {
                                 installed: entry.installedFinding,
                                 watched: isWatched(entry)
                             ) {
-                                m.watch(entry.id)
+                                if let f = entry.installedFinding, !Catalog.validWatch(entry.id) {
+                                    if !m.config.watched(f.app) { m.star(f.id) }
+                                } else {
+                                    m.watch(entry.id)
+                                }
                                 onClose()
                             }
                         }
                     }
 
-                    if desktop.isEmpty && cli.isEmpty && validGitHubRepo == nil {
+                    if desktop.isEmpty && cli.isEmpty && customWatchCandidate == nil {
                         VStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 18))
                                 .foregroundStyle(c.tertiary)
-                            Text(m.t("没有匹配的内置条目", "No built-in matches"))
+                            Text(m.t("没有匹配的条目", "No matches"))
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(c.secondary)
                             Text(
                                 m.t(
-                                    "可直接输入 GitHub 的 owner/repo 订阅开源项目",
-                                    "Type owner/repo to watch any GitHub project")
+                                    "可输入 owner/repo、owner/repo#前缀、npm:包名 或 brew:公式名",
+                                    "Type owner/repo, owner/repo#prefix, npm:pkg, or brew:formula"
+                                )
                             )
                             .font(.system(size: 11.5))
                             .foregroundStyle(c.tertiary)
@@ -1199,16 +1386,18 @@ struct SubscriptionCatalogPopover: View {
                 Image(systemName: "sparkles")
                     .font(.system(size: 11))
                     .foregroundStyle(c.accent)
-                Text(m.t("直接输入 GitHub owner/repo 可订阅任意开源发布", "Type owner/repo above to watch any GitHub repo"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(c.secondary)
+                Text(
+                    m.t("支持 owner/repo[#前缀]、npm:包名、brew:公式名", "Supports owner/repo[#prefix], npm:pkg, brew:formula")
+                )
+                .font(.system(size: 11.5))
+                .foregroundStyle(c.secondary)
                 Spacer()
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(c.surface)
         }
-        .frame(width: 368, height: 420)
+        .frame(width: 384, height: 440)
         .background(c.canvas)
         .foregroundStyle(c.text)
         .environment(\.colorScheme, m.night ? .dark : .light)

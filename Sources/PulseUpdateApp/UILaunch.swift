@@ -317,13 +317,13 @@ final class WindowController: NSObject, NSApplicationDelegate, NSMenuDelegate, N
         }
         add(m.t("打开 PulseUpdate", "Open PulseUpdate"), #selector(show))
         if !m.config.privacy {
-            let rows = m.updates.filter { !m.config.focus || m.config.policy($0.id).star }.sorted {
-                m.config.policy($0.id).star && !m.config.policy($1.id).star
+            let rows = m.updates.filter { !m.config.focus || m.config.watched($0.app) }.sorted {
+                m.config.watched($0.app) && !m.config.watched($1.app)
             }
             if !rows.isEmpty { menu.addItem(.separator()) }
             for f in rows.prefix(8) {
                 add(
-                    (m.config.policy(f.id).star ? "★  " : "") + f.app.name + "    " + (f.release?.version ?? ""),
+                    (m.config.watched(f.app) ? "★  " : "") + f.app.name + "    " + (f.release?.version ?? ""),
                     #selector(select(_:)), f.id)
             }
         }
@@ -339,7 +339,7 @@ final class WindowController: NSObject, NSApplicationDelegate, NSMenuDelegate, N
     }
 
     func update() {
-        let count = m.updates.filter { !m.config.focus || m.config.policy($0.id).star }.count
+        let count = m.updates.filter { !m.config.focus || m.config.watched($0.app) }.count
         item?.button?.title = count == 0 || m.config.privacy ? "" : " \(count)"
         let appAppearance = m.config.appearance == "system" ? nil : NSAppearance(named: m.night ? .darkAqua : .aqua)
         window.appearance = appAppearance

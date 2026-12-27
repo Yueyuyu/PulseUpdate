@@ -202,6 +202,26 @@ struct Preferences: View {
             }
 
             SettingsGroup(ink: c, title: m.t("通知与免打扰", "Notifications & focus")) {
+                SettingRow(
+                    ink: c,
+                    title: m.t("仅监控我的关注列表（专注清单）", "Monitor watchlist only"),
+                    subtitle: m.t(
+                        "更新中心、自动检查与菜单栏仅跟踪已关注的应用与工具",
+                        "Updates tab, background checks, and menu bar only track watched items"
+                    )
+                ) {
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { m.config.watchlistOnly },
+                            set: { m.setWatchlistOnly($0, showToast: false) }
+                        )
+                    )
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
                 SettingRow(ink: c, title: m.t("系统通知", "System notifications")) {
                     Toggle(
                         "",

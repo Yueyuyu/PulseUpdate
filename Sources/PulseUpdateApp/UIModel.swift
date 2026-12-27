@@ -22,6 +22,7 @@ enum Page: String, CaseIterable {
     let home: Home
     @Published var config = Settings()
     @Published var apps = [Finding]()
+    @Published var customRecipes = [String: Recipe]()
     @Published var history = [Event]()
     @Published var icons = [String: NSImage]()
     @Published var page = Page.overview
@@ -95,8 +96,8 @@ enum Page: String, CaseIterable {
     var updates: [Finding] {
         apps.filter { f in
             let p = config.policy(f.id)
-            return !config.ignored(f.app) && !p.locked && !f.outdated && p.skip != f.release?.key
-                && [.available, .published].contains(f.status)
+            return !config.excludedByWatchlist(f.app) && !config.ignored(f.app) && !p.locked && !f.outdated
+                && p.skip != f.release?.key && [.available, .published].contains(f.status)
         }.sorted { lhs, rhs in
             let lRank = updatePriorityRank(lhs)
             let rRank = updatePriorityRank(rhs)
@@ -111,17 +112,18 @@ enum Page: String, CaseIterable {
     var heldOrPausedCount: Int { apps.filter { isHeldOrPaused($0) }.count }
     private func updatePriorityRank(_ f: Finding) -> Int {
         let isStaged = stagedBackup(for: f) != nil
-        let isStarred = config.policy(f.id).star
+        let isStarred = config.watched(f.app)
         let isLocal = f.upgradeMethod.isLocalInstall
         if isStaged { return isStarred ? 0 : 1 }
         if isLocal { return isStarred ? 2 : 3 }
         return isStarred ? 4 : 5
     }
-    var stars: [Finding] { apps.filter { config.policy($0.id).star } }
+    var stars: [Finding] { apps.filter { config.watched($0.app) } }
     var issues: [Finding] {
         apps.filter {
-            $0.outdated || [.failed, .conflict, .withdrawn, .unknown].contains($0.status)
-                || $0.sources.contains { !$0.detail.isEmpty }
+            !config.excludedByWatchlist($0.app)
+                && ($0.outdated || [.failed, .conflict, .withdrawn, .unknown].contains($0.status)
+                    || $0.sources.contains { !$0.detail.isEmpty })
         }
     }
     var verifiableCount: Int { updates.filter(\.canStage).count }
@@ -156,7 +158,7 @@ enum Page: String, CaseIterable {
                 filter == 1
                 ? updates.filter { $0.upgradeMethod.isLocalInstall }
                 : filter == 2 ? updates.filter { !$0.upgradeMethod.isLocalInstall } : updates
-        case .stars: base = stars + apps.filter { !$0.app.installed && !config.policy($0.id).star }
+        case .stars: base = stars
         case .sources: base = filter == 0 ? issues : apps.filter { !$0.sources.isEmpty }
         case .all:
             base = apps.filter { f in
@@ -177,7 +179,7 @@ enum Page: String, CaseIterable {
     func title(_ p: Page) -> String {
         switch p {
         case .overview: t("更新中心", "Updates")
-        case .stars: t("星标订阅", "Watchlist")
+        case .stars: t("我的关注", "Watchlist")
         case .all: t("全部应用", "Library")
         case .tasks: t("备份与恢复", "Backups")
         case .timeline: t("版本历史", "History")
@@ -414,13 +416,72 @@ enum Page: String, CaseIterable {
             set: { v in self.change { $0.policies[id, default: Policy()][keyPath: key] = v } })
     }
     func star(_ id: String) {
-        let wasStarred = config.policy(id).star
-        change { $0.policies[id, default: Policy()].star.toggle() }
-        if !wasStarred, config.ignoreAppStore,
-            apps.contains(where: { $0.id == id && $0.app.owner == .store && $0.status == .paused }),
-            !config.policy(id).paused, !testing
+        let app = apps.first { $0.id == id }
+        let wasWatched = app.map { config.watched($0.app) } ?? config.policy(id).star
+        change { s in
+            s.policies[id, default: Policy()].star = !wasWatched
+            if wasWatched, let bundle = app?.app.bundle {
+                s.watches.removeAll { $0 == bundle }
+            }
+        }
+        if !wasWatched, !testing, let f = app,
+            !config.policy(id).paused,
+            [.unchecked, .paused].contains(f.status) || config.watchlistOnly
         {
             refresh(online: true, only: id)
+        }
+    }
+    func setWatchlistOnly(_ enabled: Bool, showToast: Bool = true) {
+        guard config.watchlistOnly != enabled else { return }
+        change { $0.watchlistOnly = enabled }
+        if enabled, page == .overview, let cur = current, !config.watched(cur.app) {
+            selected = nil
+        }
+        if showToast {
+            message(
+                enabled
+                    ? t("已开启专注清单，仅监控与展示关注列表", "Watchlist-only mode enabled")
+                    : t("已切换为全量应用监控", "Monitoring all installed apps"),
+                actionTitle: t("撤销", "Undo")
+            ) { [weak self] in
+                self?.setWatchlistOnly(!enabled, showToast: false)
+            }
+        }
+    }
+    func saveCustomSource(for f: Finding, target: String, prefix: String) {
+        let raw = target.trimmed
+        let cleanPrefix = prefix.trimmed
+        let recipe: Recipe?
+        if raw.lowercased().hasPrefix("cask:") {
+            recipe = Catalog.customCaskRecipe(name: f.app.name, cask: String(raw.dropFirst(5)).trimmed)
+        } else {
+            recipe = Catalog.customGitHubRecipe(name: f.app.name, repo: raw, prefix: cleanPrefix)
+        }
+        guard let recipe else {
+            message(t("请输入有效的 owner/repo 或 cask:名称", "Enter a valid owner/repo or cask:name"))
+            return
+        }
+        let bundle = f.app.bundle
+        let home = home
+        Task {
+            do {
+                try await Task.detached { try home.saveCustomRecipe(bundle, recipe) }.value
+                customRecipes = await Task.detached { home.customRecipes() }.value
+                message(t("已为 \(f.app.name) 绑定自定义来源", "Saved custom source for \(f.app.name)"))
+                if !testing { refresh(online: true, only: f.id) }
+            } catch { fail(error) }
+        }
+    }
+    func removeCustomSource(for f: Finding) {
+        let bundle = f.app.bundle
+        let home = home
+        Task {
+            do {
+                try await Task.detached { try home.saveCustomRecipe(bundle, nil) }.value
+                customRecipes = await Task.detached { home.customRecipes() }.value
+                message(t("已清除 \(f.app.name) 的自定义来源", "Removed custom source for \(f.app.name)"))
+                if !testing { refresh(online: false, only: f.id) }
+            } catch { fail(error) }
         }
     }
     func pauseApp(_ f: Finding) {
@@ -581,6 +642,8 @@ enum Page: String, CaseIterable {
                     apps = apps.map { entry in rows.first { $0.id == entry.id } ?? entry }
                 }
                 history = try await Radar.history(home)
+                let hRecipes = home
+                customRecipes = await Task.detached { hRecipes.customRecipes() }.value
                 if active == nil && !installing { vault = try await Installer.backups(home) }
                 lastCheck = apps.compactMap(\.checked).max()
                 if !config.onboarded && !ready && !testing { step = 1 }
@@ -631,7 +694,7 @@ enum Page: String, CaseIterable {
     }
     func watch(_ key: String) {
         guard Catalog.validWatch(key) else {
-            message(t("请输入有效的 owner/repo", "Use owner/repo"))
+            message(t("请输入有效的 owner/repo、npm:包名 或 brew:公式名", "Use owner/repo, npm:pkg, or brew:formula"))
             return
         }
         let ids = apps.filter { $0.app.bundle == key }.map(\.id)
@@ -641,7 +704,7 @@ enum Page: String, CaseIterable {
         }
         repo = ""
         subscription = ""
-        refresh(online: false)
+        refresh(online: !testing)
     }
     func login(_ value: Bool) {
         guard !testing else { return }
@@ -744,7 +807,8 @@ enum Page: String, CaseIterable {
         var digestRows = [(String, Finding)]()
         for f in rows {
             let p = config.policy(f.id)
-            guard let r = f.release, f.alert(p, at: Date()), !config.ignored(f.app), !config.muted(p, at: Date())
+            guard let r = f.release, f.alert(p, at: Date()), !config.excludedByWatchlist(f.app),
+                !config.ignored(f.app), !config.muted(p, at: Date())
             else { continue }
             if p.afterExit && !NSRunningApplication.runningApplications(withBundleIdentifier: f.app.bundle).isEmpty
             {
@@ -754,7 +818,7 @@ enum Page: String, CaseIterable {
                 let key = digest(f.id + r.key + String(p.prerelease))
                 let store = try Store(home)
                 if config.notifications, (try store.get("posted:" + key, Bool.self)) != true {
-                    if p.star || p.afterExit {
+                    if config.watched(f.app) || p.afterExit {
                         let c = UNMutableNotificationContent()
                         c.title = f.app.name + " · " + r.version
                         c.body = label(f.status)
