@@ -8,9 +8,10 @@ import UserNotifications
     static func main() {
         let args = CommandLine.arguments
         let app = NSApplication.shared
-        if args.count == 3 && args[1] == "--icons" {
+        if (args.count == 3 || args.count == 4) && args[1] == "--icons" {
             app.setActivationPolicy(.prohibited)
-            do { try Gallery.icons(URL(fileURLWithPath: args[2])) } catch {
+            let source = args.count == 4 ? URL(fileURLWithPath: args[3]) : nil
+            do { try Gallery.icons(URL(fileURLWithPath: args[2]), source: source) } catch {
                 print(error)
                 exit(1)
             }

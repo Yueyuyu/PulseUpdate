@@ -95,6 +95,20 @@ struct VisualEffectBackdrop: NSViewRepresentable {
 
 struct RadarMark: View {
     var body: some View {
+        Group {
+            if let img = Gallery.bundledIcon {
+                Image(nsImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(1, contentMode: .fit)
+            } else {
+                fallbackCanvas
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+    }
+
+    private var fallbackCanvas: some View {
         Canvas { c, s in
             let u = s.width / 100
             c.scaleBy(x: u, y: u)

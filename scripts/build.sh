@@ -22,7 +22,12 @@ out=$(swift build "${args[@]}" --show-bin-path)
 exe="$app/Contents/MacOS/PulseUpdate"
 cp "$out/PulseUpdateGUI" "$exe"
 cp "$out/pulseupdate" "$app/Contents/Helpers/pulseupdate"
-"$out/PulseUpdateGUI" --icons "$stage/AppIcon.iconset"
+if [ -f "$PWD/Resources/AppIcon.png" ]; then
+  cp "$PWD/Resources/AppIcon.png" "$app/Contents/Resources/AppIcon.png"
+  "$out/PulseUpdateGUI" --icons "$stage/AppIcon.iconset" "$PWD/Resources/AppIcon.png"
+else
+  "$out/PulseUpdateGUI" --icons "$stage/AppIcon.iconset"
+fi
 iconutil -c icns "$stage/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

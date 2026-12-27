@@ -3,6 +3,23 @@ import SwiftUI
 
 @MainActor enum Gallery {
     enum DrawError: Error { case render }
+    static var iconSourceURL: URL?
+    private static var cachedIcon: NSImage?
+    private static var iconLoaded = false
+
+    static var bundledIcon: NSImage? {
+        if let override = iconSourceURL {
+            return NSImage(contentsOf: override)
+        }
+        if !iconLoaded {
+            iconLoaded = true
+            if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "png") {
+                cachedIcon = NSImage(contentsOf: url)
+            }
+        }
+        return cachedIcon
+    }
+
     static func png<V: View>(_ view: V, size: CGSize, scale: CGFloat, at url: URL) throws {
         let content = view.frame(width: size.width, height: size.height)
         let renderer = ImageRenderer(content: content)
@@ -24,14 +41,24 @@ import SwiftUI
         try png.write(to: url, options: .atomic)
     }
 
-    static func icons(_ dir: URL) throws {
+    static func icons(_ dir: URL, source: URL? = nil) throws {
+        iconSourceURL = source
+        defer { iconSourceURL = nil }
         for n in [16, 32, 128, 256, 512] {
             for scale in [1, 2] {
                 let suffix = scale == 2 ? "@2x" : ""
                 let name = "icon_\(n)x\(n)\(suffix).png"
                 let side = CGFloat(n)
+                let mark =
+                    RadarMark()
+                    .shadow(
+                        color: Color.black.opacity(side >= 32 ? 0.22 : 0),
+                        radius: side * 0.024,
+                        y: side * 0.012
+                    )
+                    .padding(side * 0.092)
                 try png(
-                    RadarMark().padding(side * 0.092), size: CGSize(width: side, height: side),
+                    mark, size: CGSize(width: side, height: side),
                     scale: CGFloat(scale), at: dir.appendingPathComponent(name))
             }
         }
