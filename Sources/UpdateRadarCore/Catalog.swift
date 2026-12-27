@@ -20,11 +20,14 @@ struct Fields {
 package struct Recipe: Codable, Sendable {
     package var name: String, page: String, kind: String, source: String
     package var field: String?
-    init(_ name: String, _ page: String, _ kind: String = "manual", _ source: String = "") {
+    package init(
+        _ name: String, _ page: String, _ kind: String = "manual", _ source: String = "", field: String? = nil
+    ) {
         self.name = name
         self.page = page
         self.kind = kind
         self.source = source
+        self.field = field
     }
 }
 struct Probe: Sendable {
@@ -45,11 +48,17 @@ package enum Catalog {
         "com.microsoft.VSCode": "https://code.visualstudio.com/updates",
         "com.google.Chrome": "https://chromereleases.googleblog.com/",
         "com.tencent.xinWeChat": "https://mac.weixin.qq.com/",
+        "com.trycua.driver": "https://github.com/trycua/cua/releases",
+        "com.dbx.app": "https://github.com/t8y2/dbx/releases",
+        "tool:uv": "https://github.com/astral-sh/uv/releases",
+        "com.lbjlaq.antigravity-tools": "https://github.com/lbjlaq/Antigravity-Manager/releases",
     ]
     static let identities = [codex: "2DC432GLL2", "notion.id": "LBQJ96FQ8D", "com.microsoft.VSCode": "UBF8T346G9"]
-    static let tools = [
+    package static let tools = [
         "@openai/codex": "Codex CLI", "@anthropic-ai/claude-code": "Claude Code",
         "@google/gemini-cli": "Gemini CLI",
+        "chrome-devtools-mcp": "Chrome DevTools MCP",
+        "cf": "Cloudflare CLI (cf)",
     ]
     static let silicon = Host.arch == "arm64"
     static let vscode =
@@ -82,10 +91,18 @@ package enum Catalog {
             "腾讯会议", "https://meeting.tencent.com/download/", "meeting",
             "https://meeting.tencent.com/web-service/query-download-info?q=%5B%7B%22package-type%22%3A%22app%22%2C%22channel%22%3A%220300000000%22%2C%22platform%22%3A%22mac%22%2C%22arch%22%3A%22\(Host.arch)%22%7D%5D&nonce=1234567890123456"
         ),
-        "com.kingsoft.wpsoffice.mac.global": Recipe("WPS Office Global", "https://www.wps.com/office/mac/"),
+        "com.kingsoft.wpsoffice.mac.global": brewCask(
+            "wpsoffice", "WPS Office Global", page: "https://www.wps.com/office/mac/"),
         "com.kingsoft.wpsoffice.mac": Recipe("WPS Office", "https://mac.wps.cn/"),
         "com.microsoft.VSCode": Recipe(
             "Visual Studio Code", "https://code.visualstudio.com/Download", "vscode", vscode),
+        "com.trycua.driver": githubTag("trycua/cua", "CuaDriver", prefix: "cua-driver-rs-v"),
+        "com.lbjlaq.antigravity-tools": github("lbjlaq/Antigravity-Manager", "Antigravity Tools", prefix: "v"),
+        "com.termius-dmg.mac": brewCask("termius", "Termius", page: "https://termius.com/download/macos"),
+        "com.vmware.fusion": Recipe(
+            "VMware Fusion", "https://support.broadcom.com/group/ecx/productdownloads?subfamily=VMware+Fusion"),
+        "tool:uv": github("astral-sh/uv", "uv"),
+        "brew:dbx-cli": githubTag("t8y2/dbx", "dbx-cli", prefix: "packages-v"),
         "com.follow.clash": github("concord-net/FlClash", "FlClash"),
         "com.dbx.app": github("t8y2/dbx", "DBX"),
         "com.jetbrains.intellij": jetbrains("IIU", "IntelliJ IDEA"),
@@ -98,24 +115,79 @@ package enum Catalog {
             name, "https://www.jetbrains.com/", "jetbrains",
             "https://data.services.jetbrains.com/products/releases?code=\(code)&latest=true&type=release")
     }
-    static func github(_ repo: String, _ name: String) -> Recipe {
-        Recipe(
+    static func github(_ repo: String, _ name: String, prefix: String = "") -> Recipe {
+        let count = prefix.isEmpty ? 15 : 40
+        return Recipe(
             name, "https://github.com/" + repo + "/releases", "github_release",
-            "https://api.github.com/repos/" + repo + "/releases?per_page=15")
+            "https://api.github.com/repos/" + repo + "/releases?per_page=\(count)",
+            field: prefix.isEmpty ? nil : prefix)
+    }
+    static func githubTag(_ repo: String, _ name: String, prefix: String) -> Recipe {
+        Recipe(
+            name, "https://github.com/" + repo + "/releases", "github_tag",
+            "https://api.github.com/repos/" + repo + "/git/matching-refs/tags/" + prefix,
+            field: prefix)
+    }
+    static func brewCask(_ cask: String, _ name: String, page: String? = nil) -> Recipe {
+        Recipe(
+            name, page ?? ("https://formulae.brew.sh/cask/" + cask), "brew_cask",
+            "https://formulae.brew.sh/api/cask/" + cask + ".json")
     }
     package static func validRepo(_ input: String) -> Bool {
         input.capture(#"^([A-Za-z0-9][A-Za-z0-9-]{0,38}/[a-zA-Z0-9_][A-Za-z0-9_.-]{0,99})$"#) == input
             && !input.contains("..")
     }
+    package static func validTagPrefix(_ input: String) -> Bool {
+        input.capture(#"^([A-Za-z0-9._/-]{1,64})$"#) == input && !input.contains("..") && !input.hasPrefix("/")
+    }
+    package static func parseGitHubWatch(_ raw: String) -> (repo: String, prefix: String)? {
+        let parts = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard let repo = parts.first, validRepo(repo) else { return nil }
+        let prefix = parts.count > 1 ? parts[1] : ""
+        guard prefix.isEmpty || validTagPrefix(prefix) else { return nil }
+        return (repo, prefix)
+    }
+    package static func validNpmPackage(_ name: String) -> Bool {
+        name.capture(#"^((?:@[a-z0-9._-]+/)?[a-z0-9][a-z0-9._-]{0,120})$"#) == name && !name.contains("..")
+    }
+    package static func validBrewFormula(_ name: String) -> Bool {
+        name.capture(#"^([a-z0-9][a-z0-9@._+-]{0,80})$"#) == name && !name.contains("..")
+    }
+    package static func customGitHubRecipe(name: String, repo: String, prefix: String = "") -> Recipe? {
+        guard validRepo(repo), prefix.isEmpty || validTagPrefix(prefix) else { return nil }
+        if prefix.isEmpty {
+            return Recipe(
+                name, "https://github.com/" + repo + "/releases", "github_release",
+                "https://api.github.com/repos/" + repo + "/releases")
+        }
+        return githubTag(repo, name, prefix: prefix)
+    }
+    package static func customCaskRecipe(name: String, cask: String) -> Recipe? {
+        guard validBrewFormula(cask) else { return nil }
+        return brewCask(cask, name)
+    }
     package static func validWatch(_ w: String) -> Bool {
-        builtins[w] != nil || (w.hasPrefix("gh:") && validRepo(String(w.dropFirst(3))))
-            || (w.hasPrefix("npm:") && tools[String(w.dropFirst(4))] != nil)
+        if builtins[w] != nil { return true }
+        if w.hasPrefix("gh:") { return parseGitHubWatch(String(w.dropFirst(3))) != nil }
+        if w.hasPrefix("npm:") { return validNpmPackage(String(w.dropFirst(4))) }
+        if w.hasPrefix("brew:") { return validBrewFormula(String(w.dropFirst(5))) }
+        return false
     }
     package static func watch(_ w: String) -> App {
-        App(
-            name: builtins[w]?.name ?? tools[String(w.dropFirst(4))]
-                ?? (w.hasPrefix("gh:") ? String(w.dropFirst(3)) : w), bundle: w, path: "", version: "",
-            owner: .subscription)
+        let display: String
+        if let builtin = builtins[w] {
+            display = builtin.name
+        } else if w.hasPrefix("npm:") {
+            let pkg = String(w.dropFirst(4))
+            display = tools[pkg] ?? pkg
+        } else if w.hasPrefix("brew:") {
+            display = String(w.dropFirst(5))
+        } else if w.hasPrefix("gh:") {
+            display = String(w.dropFirst(3))
+        } else {
+            display = w
+        }
+        return App(name: display, bundle: w, path: "", version: "", owner: .subscription)
     }
     static func cleanFeed(_ input: String) -> String {
         guard let u = URL(string: input), u.scheme == "https", u.user == nil, u.password == nil, u.query == nil,
@@ -140,19 +212,28 @@ package enum Catalog {
     static func recipe(_ a: App, _ settings: Settings) -> Recipe? {
         let b = a.bundle
         if b == own, validRepo(settings.selfRepo) { return github(settings.selfRepo, "PulseUpdate") }
-        if b.hasPrefix("gh:"), validWatch(b) { return github(String(b.dropFirst(3)), a.name) }
-        if b.hasPrefix("npm:"), validWatch(b) {
+        if let builtin = builtins[b] { return builtin }
+        if b.hasPrefix("gh:"), let parsed = parseGitHubWatch(String(b.dropFirst(3))) {
+            return parsed.prefix.isEmpty
+                ? github(parsed.repo, a.name)
+                : githubTag(parsed.repo, a.name, prefix: parsed.prefix)
+        }
+        if b.hasPrefix("npm:"), validNpmPackage(String(b.dropFirst(4))) {
             let n = String(b.dropFirst(4))
             return Recipe(
                 a.name, "https://www.npmjs.com/package/" + n, "npm",
                 "https://registry.npmjs.org/" + n.replacingOccurrences(of: "/", with: "%2F") + "/latest")
         }
-        if b.hasPrefix("brew:"), a.owner == .tool, let n = String(b.dropFirst(5)).capture(#"^([a-z0-9@.]+)$"#) {
+        if b.hasPrefix("brew:"), validBrewFormula(String(b.dropFirst(5))) {
+            let n = String(b.dropFirst(5))
             return Recipe(
                 a.name, "https://formulae.brew.sh/formula/" + n, "brew",
                 "https://formulae.brew.sh/api/formula/" + n + ".json")
         }
-        return builtins[b]
+        if a.owner == .brew, !a.packageName.isEmpty, validBrewFormula(a.packageName) {
+            return brewCask(a.packageName, a.name)
+        }
+        return nil
     }
     static func probes(_ a: App, _ s: Settings, extra: Recipe? = nil) -> (String, [Probe]) {
         let r = recipe(a, s)

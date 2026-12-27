@@ -79,10 +79,22 @@ enum Parser {
         switch probe.kind {
         case "github_release":
             var versions = [Release]()
+            let rawPrefix = probe.field
+            let ignorePreFlag = rawPrefix.hasPrefix("stable:")
+            let prefix = ignorePreFlag ? String(rawPrefix.dropFirst(7)) : rawPrefix
             for value in object as? [Map] ?? [] {
-                guard value["draft"] as? Bool == false, let v = (value["tag_name"] as? String)?.numericVersion,
-                    policy.prerelease || (value["prerelease"] as? Bool == false && !v.contains("-"))
-                else { continue }
+                guard value["draft"] as? Bool == false, let tag = value["tag_name"] as? String else { continue }
+                let candidate: String
+                if !prefix.isEmpty {
+                    guard tag.hasPrefix(prefix) else { continue }
+                    candidate = String(tag.dropFirst(prefix.count))
+                } else {
+                    candidate = tag
+                }
+                guard let v = candidate.numericVersion else { continue }
+                let isPre = (value["prerelease"] as? Bool == true)
+                let allowedStable = ignorePreFlag ? !v.contains("-") : (!isPre && !v.contains("-"))
+                guard policy.prerelease || allowedStable else { continue }
                 var r = try release(v)
                 r.date = value["published_at"] as? String ?? ""
                 r.notes = String((value["body"] as? String ?? "").prefix(6000))
@@ -197,6 +209,36 @@ enum Parser {
                 r = try release((json["versions"] as? [Map])?.first?["version"] as? String)
             }
             r.url = "https://dl.google.com/chrome/mac/universal/stable/GGRO/googlechrome.dmg"
+            return r
+        case "github_tag":
+            var versions = [Release]()
+            let prefix = probe.field
+            for value in object as? [Map] ?? [] {
+                guard let ref = value["ref"] as? String, ref.hasPrefix("refs/tags/") else { continue }
+                let tag = String(ref.dropFirst("refs/tags/".count))
+                let candidate: String
+                if !prefix.isEmpty {
+                    guard tag.hasPrefix(prefix) else { continue }
+                    candidate = String(tag.dropFirst(prefix.count))
+                } else {
+                    candidate = tag
+                }
+                guard let v = candidate.numericVersion, policy.prerelease || !v.contains("-") else { continue }
+                versions.append(try release(v))
+            }
+            versions.sort { $0.version.compared(to: $1.version) == .orderedDescending }
+            guard let best = versions.first else { throw Problem("No matching release") }
+            return best
+        case "brew_cask":
+            let raw = (json["version"] as? String ?? "").trimmed
+            let parts = raw.split(separator: ",", maxSplits: 1).map(String.init)
+            var r = try release(parts.first)
+            if parts.count > 1, !parts[1].isEmpty { r.build = parts[1] }
+            if let link = json["url"] as? String, let u = URL(string: link), HTTP.permitted(u),
+                ["dmg", "zip"].contains(u.pathExtension.lowercased())
+            {
+                r.url = link
+            }
             return r
         case "npm": return try release(json["version"] as? String)
         case "brew": return try release((json["versions"] as? Map)?["stable"] as? String)

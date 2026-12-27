@@ -38,6 +38,29 @@ package struct Home: Sendable {
         try data.write(to: file("settings.json"), options: .atomic)
         return value
     }
+    package func customRecipes() -> [String: Recipe] {
+        let path = file("recipes.json")
+        guard let data = try? Data(contentsOf: path), data.count <= 500_000,
+            let decoded = try? JSONDecoder().decode([String: Recipe].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+    package func saveCustomRecipe(_ bundle: String, _ recipe: Recipe?) throws {
+        let lease = try lock("config", wait: true)
+        defer { lease.unlock() }
+        var current = customRecipes()
+        if let recipe {
+            current[bundle] = recipe
+        } else {
+            current.removeValue(forKey: bundle)
+        }
+        try Rules.valid(current)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try enc.encode(current)
+        guard data.count <= 500_000 else { throw Problem("Rules too large") }
+        try data.write(to: file("recipes.json"), options: .atomic)
+    }
     package func export() throws -> Data {
         var s = try settings()
         s.webhook = false

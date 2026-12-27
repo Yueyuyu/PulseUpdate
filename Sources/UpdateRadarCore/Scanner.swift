@@ -31,7 +31,12 @@ package enum Scanner {
         func str(_ k: String) -> String { info[k] as? String ?? "" }
         let name = Catalog.builtins[bid]?.name ?? url.deletingPathExtension().lastPathComponent
         let build = str("CFBundleVersion")
-        let short = str("CFBundleShortVersionString")
+        var short = str("CFBundleShortVersionString")
+        if !build.isEmpty,
+            let clean = short.capture(#"^([0-9]+(?:\.[0-9]+){1,6})\s*\(build\s+[0-9]+\)$"#)
+        {
+            short = clean
+        }
         var a = App(
             name: name, bundle: bid, path: url.path, version: short.isEmpty ? build : short, build: build,
             team: team(url))
@@ -122,16 +127,18 @@ package enum Scanner {
                 if let a = inspect(u, brew: brew) { list.append(a) }
             }
         }
-        if custom == nil { list += tools() }
+        if custom == nil { list += tools(s) }
         for w in Set(s.watches) where !list.contains(where: { $0.bundle == w }) && Catalog.validWatch(w) {
             list.append(Catalog.watch(w))
         }
         return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     // Read only package manifests. Never execute binaries discovered on PATH.
-    static func tools() -> [App] {
+    static func tools(_ settings: Settings = Settings()) -> [App] {
         var result = [App]()
-        let agy = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agy")
+        var seenBundles = Set<String>()
+        let homeDir = fm.homeDirectoryForCurrentUser
+        let agy = homeDir.appendingPathComponent(".local/bin/agy")
         if fm.fileExists(atPath: agy.path), team(agy) == "EQHXZ8M8AV" {
             let v = (try? agy.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?
                 .timeIntervalSince1970
@@ -139,29 +146,99 @@ package enum Scanner {
                 App(
                     name: "Antigravity CLI", bundle: "tool:agy", path: agy.path, version: "",
                     identity: v.map { String($0) } ?? "", owner: .tool))
+            seenBundles.insert("tool:agy")
         }
-        for (key, title) in Catalog.tools {
-            for prefix in ["/opt/homebrew", "/usr/local", fm.homeDirectoryForCurrentUser.path + "/.npm-global"] {
+        let uvBin = homeDir.appendingPathComponent(".local/bin/uv")
+        let uvReceipt = homeDir.appendingPathComponent(".config/uv/uv-receipt.json")
+        if fm.fileExists(atPath: uvBin.path), let j = json(uvReceipt),
+            let v = j["version"] as? String, v.numericVersion != nil
+        {
+            result.append(
+                App(name: "uv", bundle: "tool:uv", path: uvBin.path, version: v, owner: .tool))
+            seenBundles.insert("tool:uv")
+        }
+        let watchedNpm = Set(
+            settings.watches.compactMap { $0.hasPrefix("npm:") ? String($0.dropFirst(4)) : nil }
+        )
+        var npmPackages = Set(Catalog.tools.keys).union(watchedNpm)
+        let npmPrefixes = ["/opt/homebrew", "/usr/local", homeDir.path + "/.npm-global"]
+        for prefix in npmPrefixes {
+            let root = prefix + "/lib/node_modules"
+            for entry in (try? fm.contentsOfDirectory(atPath: root)) ?? [] where !entry.hasPrefix(".") {
+                if entry.hasPrefix("@") {
+                    for sub in (try? fm.contentsOfDirectory(atPath: root + "/" + entry)) ?? []
+                    where !sub.hasPrefix(".") {
+                        let full = entry + "/" + sub
+                        if Catalog.validNpmPackage(full) { npmPackages.insert(full) }
+                    }
+                } else if entry != "npm" && entry != "corepack" && Catalog.validNpmPackage(entry) {
+                    npmPackages.insert(entry)
+                }
+            }
+        }
+        for key in npmPackages.sorted() {
+            let bundle = "npm:" + key
+            guard !seenBundles.contains(bundle) else { continue }
+            var found: (String, String)?
+            for prefix in npmPrefixes {
                 let file = prefix + "/lib/node_modules/" + key + "/package.json"
                 if let j = json(URL(fileURLWithPath: file)), j["name"] as? String == key,
                     let v = j["version"] as? String
                 {
-                    result.append(App(name: title, bundle: "npm:" + key, path: file, version: v, owner: .tool))
+                    found = (file, v)
+                    break
                 }
             }
-        }
-        for folder in ["/opt/homebrew/Cellar", "/usr/local/Cellar"] {
-            for tool in ["node", "python", "openjdk"] {
-                for name in (try? fm.contentsOfDirectory(atPath: folder)) ?? []
-                where name == tool || name.hasPrefix(tool + "@") {
-                    let dir = folder + "/" + name
-                    for v in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] where v.first?.isNumber == true {
-                        result.append(
-                            App(
-                                name: name, bundle: "brew:" + name, path: dir + "/" + v,
-                                version: String(v.prefix { $0 != "_" }), owner: .tool))
+            if found == nil, watchedNpm.contains(key) || Catalog.tools[key] != nil {
+                let npxRoot = homeDir.path + "/.npm/_npx"
+                var best: (String, String)?
+                for hash in (try? fm.contentsOfDirectory(atPath: npxRoot)) ?? [] where !hash.hasPrefix(".") {
+                    let file = npxRoot + "/" + hash + "/node_modules/" + key + "/package.json"
+                    if let j = json(URL(fileURLWithPath: file)), j["name"] as? String == key,
+                        let v = j["version"] as? String
+                    {
+                        if best == nil || v.compared(to: best!.1) == .orderedDescending {
+                            best = (file, v)
+                        }
                     }
                 }
+                found = best
+            }
+            if let (file, v) = found {
+                let title = Catalog.tools[key] ?? key
+                result.append(App(name: title, bundle: bundle, path: file, version: v, owner: .tool))
+                seenBundles.insert(bundle)
+            }
+        }
+        let watchedBrew = Set(
+            settings.watches.compactMap { $0.hasPrefix("brew:") ? String($0.dropFirst(5)) : nil }
+        )
+        let defaultBrewPrefixes = ["node", "python", "openjdk"]
+        let defaultBrewExact: Set<String> = ["gh", "dbx-cli", "uv", "shellcheck", "actionlint"]
+        for folder in ["/opt/homebrew/Cellar", "/usr/local/Cellar"] {
+            for name in (try? fm.contentsOfDirectory(atPath: folder)) ?? [] where !name.hasPrefix(".") {
+                let matches =
+                    watchedBrew.contains(name) || defaultBrewExact.contains(name)
+                    || defaultBrewPrefixes.contains(where: { name == $0 || name.hasPrefix($0 + "@") })
+                guard matches, Catalog.validBrewFormula(name) else { continue }
+                let bundle = "brew:" + name
+                guard !seenBundles.contains(bundle) else { continue }
+                let dir = folder + "/" + name
+                let versions = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter {
+                    $0.first?.isNumber == true
+                }
+                guard
+                    let bestDir = versions.max(by: {
+                        String($0.prefix { $0 != "_" }).compared(to: String($1.prefix { $0 != "_" }))
+                            == .orderedAscending
+                    })
+                else { continue }
+                let cleanVersion = String(bestDir.prefix { $0 != "_" })
+                result.append(
+                    App(
+                        name: Catalog.builtins[bundle]?.name ?? name, bundle: bundle, path: dir + "/" + bestDir,
+                        version: cleanVersion, owner: .tool))
+                seenBundles.insert(bundle)
             }
         }
         return result

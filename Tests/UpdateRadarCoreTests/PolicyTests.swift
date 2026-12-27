@@ -139,3 +139,100 @@ import Testing
     s.policies[directApp.id, default: Policy()].paused = true
     #expect(s.ignored(directApp))
 }
+
+@Test func watchlistOnlyAndCustomSources() throws {
+    let legacy = try Settings.decode(Data(#"{"schemaVersion":1,"region":"cn"}"#.utf8))
+    #expect(!legacy.watchlistOnly)
+
+    var s = Settings()
+    s.watchlistOnly = true
+    var a = sample()
+    a.path = "/Applications/CuaDriver.app"
+    a.bundle = "com.trycua.driver"
+    #expect(!s.watched(a))
+    #expect(s.excludedByWatchlist(a))
+
+    s.policies[a.id, default: Policy()].star = true
+    #expect(s.watched(a))
+    #expect(!s.excludedByWatchlist(a))
+    #expect(s.interval(a) == Double(s.starMinutes * 60))
+
+    var cli = App(
+        name: "Chrome DevTools MCP", bundle: "npm:chrome-devtools-mcp",
+        path: "/Users/test/.npm/_npx/abc/node_modules/chrome-devtools-mcp/package.json",
+        version: "1.17.0", owner: .tool)
+    s.watches.append("npm:chrome-devtools-mcp")
+    #expect(s.watched(cli))
+    #expect(!s.excludedByWatchlist(cli))
+
+    let npxFinding = Finding(app: cli, status: .available, release: Release(version: "1.18.0"), checked: Date())
+    #expect(npxFinding.upgradeMethod == .manual)
+
+    cli.path = "/opt/homebrew/lib/node_modules/chrome-devtools-mcp/package.json"
+    let globalFinding = Finding(app: cli, status: .available, release: Release(version: "1.18.0"), checked: Date())
+    if Installer.findExecutable("npm") != nil {
+        #expect(globalFinding.upgradeMethod == .npmGlobal("chrome-devtools-mcp"))
+    }
+
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let custom = try #require(
+        Catalog.customGitHubRecipe(name: "CuaDriver", repo: "trycua/cua", prefix: "cua-driver-rs-v"))
+    try h.saveCustomRecipe("com.trycua.driver", custom)
+    #expect(h.customRecipes()["com.trycua.driver"]?.kind == "github_tag")
+    #expect(h.customRecipes()["com.trycua.driver"]?.field == "cua-driver-rs-v")
+    try h.saveCustomRecipe("com.trycua.driver", nil)
+    #expect(h.customRecipes()["com.trycua.driver"] == nil)
+}
+
+@Test func monorepoTagsAndBrewCaskAndWatches() throws {
+    let refs = Data(
+        #"[{"ref":"refs/tags/cua-driver-rs-v0.9.1"},{"ref":"refs/tags/cua-driver-rs-v0.86.0"},{"ref":"refs/tags/cua-driver-rs-v0.87.0-nightly.1"},{"ref":"refs/tags/other-v9.9.9"}]"#
+            .utf8)
+    let stable = try Parser.read(
+        refs,
+        probe: Probe(
+            "github_tag", "https://api.github.com/repos/trycua/cua/git/matching-refs/tags/cua-driver-rs-v",
+            "cua-driver-rs-v"),
+        app: sample(), policy: Policy())
+    #expect(stable.version == "0.86.0")
+
+    var pre = Policy()
+    pre.prerelease = true
+    let nightly = try Parser.read(
+        refs,
+        probe: Probe(
+            "github_tag", "https://api.github.com/repos/trycua/cua/git/matching-refs/tags/cua-driver-rs-v",
+            "cua-driver-rs-v"),
+        app: sample(), policy: pre)
+    #expect(nightly.version == "0.87.0-nightly.1")
+
+    let caskJson = Data(#"{"version":"12.1.30313,0024.31300027","url":"https://example.org/app.dmg"}"#.utf8)
+    let caskRel = try Parser.read(
+        caskJson, probe: Probe("brew_cask", "https://formulae.brew.sh/api/cask/wpsoffice.json"), app: sample(),
+        policy: Policy())
+    #expect(caskRel.version == "12.1.30313")
+    #expect(caskRel.build == "0024.31300027")
+    #expect(caskRel.url == "https://example.org/app.dmg")
+
+    #expect(Catalog.validWatch("gh:trycua/cua#cua-driver-rs-v"))
+    #expect(Catalog.validWatch("npm:chrome-devtools-mcp"))
+    #expect(Catalog.validWatch("npm:@deepseek-ai/dsh"))
+    #expect(Catalog.validWatch("brew:gh"))
+    #expect(!Catalog.validWatch("npm:../evil"))
+    #expect(!Catalog.validWatch("gh:trycua/cua#../bad"))
+
+    var brewApp = App(
+        name: "LibreOffice", bundle: "org.libreoffice.script", path: "/Applications/LibreOffice.app",
+        version: "26.8.4", owner: .brew, packageName: "libreoffice")
+    let (_, probes) = Catalog.probes(brewApp, Settings())
+    #expect(probes.first?.kind == "brew_cask")
+    #expect(probes.first?.url == "https://formulae.brew.sh/api/cask/libreoffice.json")
+
+    brewApp.bundle = "com.trycua.driver"
+    brewApp.owner = .vendor
+    brewApp.packageName = ""
+    let (_, cuaProbes) = Catalog.probes(brewApp, Settings())
+    #expect(cuaProbes.first?.kind == "github_tag")
+    #expect(cuaProbes.first?.field == "cua-driver-rs-v")
+}

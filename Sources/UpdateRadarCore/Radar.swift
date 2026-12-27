@@ -19,7 +19,7 @@ package struct ScanProgress: Sendable {
 }
 
 package enum Radar {
-    static let parserRevision = 6
+    static let parserRevision = 7
 
     static func hydrateFromHTTPCache(
         _ finding: Finding, _ settings: Settings, _ db: Store, _ extra: Recipe?
@@ -210,7 +210,10 @@ package enum Radar {
             if !online && (missingDirectURL || feedChanged) {
                 pendingOnlineMigration = true
             }
-            if online && (!due || elapsed >= settings.interval(policy) || missingDirectURL || feedChanged) {
+            let skippedByWatchlist = only == nil && !verify && settings.excludedByWatchlist(a)
+            if online && !skippedByWatchlist
+                && (!due || elapsed >= settings.interval(a) || missingDirectURL || feedChanged)
+            {
                 pending.append(a)
             } else {
                 var finding = cached ?? Finding(app: a, page: Catalog.probes(a, settings, extra: ext[a.bundle]).0)

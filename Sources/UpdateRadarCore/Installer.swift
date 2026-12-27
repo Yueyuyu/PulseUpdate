@@ -992,7 +992,7 @@ package enum Installer {
                 exe: brew, args: ["upgrade", formula], env: subprocessEnv(autoUpdate: false),
                 summary: "brew upgrade " + formula, status: status)
             func newestFormula() -> String? {
-                Scanner.tools()
+                Scanner.tools((try? home.settings()) ?? Settings())
                     .filter { $0.bundle == f.app.bundle }
                     .map(\.version)
                     .max { $0.compared(to: $1) == .orderedAscending }
@@ -1013,7 +1013,8 @@ package enum Installer {
             try await runSubprocess(
                 exe: npm, args: ["install", "-g", pkg + "@latest"], env: subprocessEnv(autoUpdate: false),
                 summary: "npm install -g " + pkg + "@latest", status: status)
-            let after = Scanner.tools().first { $0.bundle == f.app.bundle }?.version
+            let after = Scanner.tools((try? home.settings()) ?? Settings()).first { $0.bundle == f.app.bundle }?
+                .version
             guard let after, after != f.app.version else {
                 throw Problem("npm 全局包版本未变化（仍为 \(f.app.version)）")
             }

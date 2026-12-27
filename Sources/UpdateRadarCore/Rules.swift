@@ -8,9 +8,12 @@ package enum Rules {
     static func valid(_ rules: [String: Recipe]) throws {
         guard rules.count <= 300 else { throw Problem("Too many rules") }
         for (key, r) in rules {
-            guard key.capture(#"^([A-Za-z0-9._-]{2,150})$"#) != nil,
-                ["github_release", "sparkle_appcast", "json_path", "regex_page", "redirect_header", "electron"]
-                    .contains(r.kind),
+            guard key.capture(#"^([A-Za-z0-9._:@/-]{2,150})$"#) != nil, !key.contains(".."),
+                [
+                    "github_release", "github_tag", "sparkle_appcast", "json_path", "regex_page", "redirect_header",
+                    "electron", "brew_cask", "brew", "npm",
+                ]
+                .contains(r.kind),
                 let u = URL(string: r.source), HTTP.permitted(u), u.query == nil,
                 let page = URL(string: r.page), HTTP.permitted(page), page.query == nil,
                 (r.field ?? "").count <= 100

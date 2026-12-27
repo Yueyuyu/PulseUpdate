@@ -128,19 +128,25 @@ package struct Settings: Codable, Sendable {
     package init() {}
     package var schemaVersion = 1, language = "system", appearance = "system", region = "cn"
     package var onboarded = false, automatic = false, focus = false, privacy = false, notifications = false,
-        shortcut = false, ignoreAppStore = false
+        shortcut = false, ignoreAppStore = false, watchlistOnly = false
     package var starMinutes = 30, quietStart = 23, quietEnd = 8, quiet = false, lowPower = true, expensive = true
     package var backupDays = 14, backupGB = 5, proxy = "system", proxyHost = "", proxyPort = 8080
     package var watches = [String](), policies = [String: Policy]()
     package var webhook = false, ai = false, deep = false, selfRepo = ""
     package var rulesURL = "", ruleKey = "", sync = false
     package func policy(_ id: String) -> Policy { policies[id] ?? Policy() }
+    package func watched(_ app: App) -> Bool { policy(app.id).star || watches.contains(app.bundle) }
+    package func excludedByWatchlist(_ app: App) -> Bool { watchlistOnly && !watched(app) }
     package func ignored(_ app: App) -> Bool {
         let p = policy(app.id)
         return p.paused || (ignoreAppStore && app.owner == .store && !p.star)
     }
     package func interval(_ p: Policy) -> TimeInterval {
         TimeInterval(max(15, p.frequency > 0 ? p.frequency : (p.star ? starMinutes : 1440)) * 60)
+    }
+    package func interval(_ app: App) -> TimeInterval {
+        let p = policy(app.id)
+        return TimeInterval(max(15, p.frequency > 0 ? p.frequency : (watched(app) ? starMinutes : 1440)) * 60)
     }
     package func muted(_ p: Policy, at now: Date) -> Bool {
         let h = Calendar.current.component(.hour, from: now)
@@ -275,9 +281,11 @@ package struct Finding: Codable, Identifiable, Sendable {
             let formula = String(app.bundle.dropFirst(5))
             if formula.capture(#"^([a-z0-9@._+-]+)$"#) != nil { return .homebrewFormula(formula) }
         }
-        if app.owner == .tool, app.bundle.hasPrefix("npm:"), Installer.findExecutable("npm") != nil {
+        if app.owner == .tool, app.bundle.hasPrefix("npm:"), !app.path.contains("/_npx/"),
+            Installer.findExecutable("npm") != nil
+        {
             let pkg = String(app.bundle.dropFirst(4))
-            if Catalog.tools[pkg] != nil { return .npmGlobal(pkg) }
+            if Catalog.validNpmPackage(pkg) { return .npmGlobal(pkg) }
         }
         if app.owner == .store {
             if !r.trackId.isEmpty, Installer.findExecutable("mas") != nil { return .masCLI(r.trackId) }

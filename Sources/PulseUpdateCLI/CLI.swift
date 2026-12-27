@@ -106,7 +106,7 @@ import UpdateRadarCore
                 try home.restore(Data(contentsOf: URL(fileURLWithPath: file)))
             case "subscribe", "unsubscribe":
                 guard let name = option("--app"), Catalog.validWatch(name) else {
-                    throw Problem("Expected a supported bundle ID or gh:owner/repo")
+                    throw Problem("Expected a supported bundle ID, gh:owner/repo[#prefix], npm:pkg or brew:formula")
                 }
                 try home.edit { s in
                     s.watches.removeAll { $0 == name }
