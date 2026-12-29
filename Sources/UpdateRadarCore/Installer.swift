@@ -18,7 +18,7 @@ package struct Backup: Codable, Sendable, Identifiable {
     }
     package func matchesStaged(_ f: Finding) -> Bool {
         guard state == "staged", app.path == f.id else { return false }
-        if !app.identity.isEmpty, !f.app.identity.isEmpty, app.identity != f.app.identity {
+        if !app.identity.isEmpty, !f.app.identity.isEmpty, !App.sameFileIdentity(app.identity, f.app.identity) {
             return false
         }
         guard let r = f.release else { return true }
@@ -44,12 +44,16 @@ enum Exchange {
         }
     }
     static func state(_ journal: Backup, _ home: Home) -> String {
-        let ids = [
-            Scanner.inspect(URL(fileURLWithPath: journal.app.path))?.identity,
-            Scanner.inspect(journal.location(home))?.identity,
-        ]
-        if ids == [journal.replacement.identity, journal.app.identity] { return "installed" }
-        if ids == [journal.app.identity, journal.replacement.identity] {
+        let targetId = Scanner.inspect(URL(fileURLWithPath: journal.app.path))?.identity ?? ""
+        let stagedId = Scanner.inspect(journal.location(home))?.identity ?? ""
+        if App.sameFileIdentity(targetId, journal.replacement.identity),
+            App.sameFileIdentity(stagedId, journal.app.identity)
+        {
+            return "installed"
+        }
+        if App.sameFileIdentity(targetId, journal.app.identity),
+            App.sameFileIdentity(stagedId, journal.replacement.identity)
+        {
             return journal.state == "restoring" ? "restored" : "staged"
         }
         return "review"
@@ -666,7 +670,8 @@ package enum Installer {
             url.pathExtension == "app", url.resolvingSymlinksInPath().path == url.path,
             allowedOwners.contains(app.owner),
             !fm.fileExists(atPath: "/var/db/ConfigurationProfiles/Settings/.cloudConfigRecordFound"),
-            let current = Scanner.inspect(url, brew: Scanner.brewApps()), current.identity == app.identity,
+            let current = Scanner.inspect(url, brew: Scanner.brewApps()),
+            App.sameFileIdentity(current.identity, app.identity),
             allowedOwners.contains(current.owner), current.version == app.version, current.build == app.build,
             current.bundle == app.bundle,
             fm.isWritableFile(atPath: root.path)
@@ -791,9 +796,11 @@ package enum Installer {
         if let old = try read(db).first(where: {
             $0.app.path == f.id && $0.state == "staged" && $0.replacement.version == r.version
                 && (r.build.isEmpty || $0.replacement.build == r.build)
-                && $0.app.identity == f.app.identity
+                && App.sameFileIdentity($0.app.identity, f.app.identity)
         }),
-            let path = try? checkedPath(old, home), Scanner.inspect(path)?.identity == old.replacement.identity
+            let path = try? checkedPath(old, home),
+            let inspected = Scanner.inspect(path),
+            App.sameFileIdentity(inspected.identity, old.replacement.identity)
         {
             progress(1.0)
             status("已复用本地核验缓存")
@@ -895,7 +902,15 @@ package enum Installer {
         try Task.checkCancellation()
         let backup = Backup(
             id: id, app: f.app, replacement: candidate, when: Date(), bytes: try diskUsage(target), state: "staged")
+        let supersededIds = Set(
+            (try? read(db))?
+                .filter { $0.id != id && $0.state == "staged" && $0.app.path == f.app.path }
+                .map(\.id) ?? []
+        )
         try save(backup, db)
+        if !supersededIds.isEmpty {
+            try? removeStagedEntries(supersededIds, home: home, db: db)
+        }
         progress(1.0)
         keep = true
         return backup
@@ -936,7 +951,7 @@ package enum Installer {
         if !restore {
             progress(0.20)
             status("正在向官方源复核安装包版本…")
-            guard let release, release.app.identity == b.app.identity, release.id == b.app.path,
+            guard let release, App.sameFileIdentity(release.app.identity, b.app.identity), release.id == b.app.path,
                 let version = release.release,
                 direct
                     ? (incoming.version.compared(to: b.app.version) == .orderedDescending)
@@ -953,7 +968,7 @@ package enum Installer {
             case .signedDirect: [.independent, .vendor, .helper]
             case .officialDirect: [.unknown, .independent, .vendor, .helper]
             }
-        guard let verified = Scanner.inspect(staged), verified.identity == incoming.identity,
+        guard let verified = Scanner.inspect(staged), App.sameFileIdentity(verified.identity, incoming.identity),
             verified.version == incoming.version,
             verified.build == incoming.build, allowedOwners.contains(verified.owner)
         else { throw Problem("Staged package changed") }
@@ -982,8 +997,10 @@ package enum Installer {
         progress(0.86)
         status(restore ? "正在恢复旧版应用包并复核完整性…" : "正在原子替换应用包并复核完整性…")
         try Exchange.commit(target, staged) {
-            guard Scanner.inspect(target)?.identity == incoming.identity,
-                Scanner.inspect(staged)?.identity == targetApp.identity
+            guard let afterTarget = Scanner.inspect(target),
+                let afterStaged = Scanner.inspect(staged),
+                App.sameFileIdentity(afterTarget.identity, incoming.identity),
+                App.sameFileIdentity(afterStaged.identity, targetApp.identity)
             else { throw Problem("Post-install identity mismatch") }
             if mode == .officialDirect {
                 try Verification.verifyOfficialBundle(target)
@@ -1513,18 +1530,64 @@ package enum Installer {
         let db = try Store(home)
         try db.event(f.app, "install", f.app.version + (installedVersion.isEmpty ? "" : " → " + installedVersion))
     }
+    private static func removeStagedEntries(_ ids: Set<String>, home: Home, db: Store) throws {
+        var entries = try read(db)
+        let vaultRoot = home.file("vault").resolvingSymlinksInPath().path
+        for b in entries where ids.contains(b.id) && b.state == "staged" {
+            let location = try checkedPath(b, home)
+            if fm.fileExists(atPath: location.path) {
+                guard let actual = Scanner.inspect(location),
+                    App.sameFileIdentity(actual.identity, b.replacement.identity),
+                    actual.bundle == b.replacement.bundle
+                else { continue }
+                try? fm.removeItem(at: location)
+            }
+            let container = location.deletingLastPathComponent()
+            if container.resolvingSymlinksInPath().deletingLastPathComponent().path == vaultRoot,
+                (try? fm.contentsOfDirectory(atPath: container.path).isEmpty) == true
+            {
+                try? fm.removeItem(at: container)
+            }
+            entries.removeAll { $0.id == b.id }
+        }
+        try db.put("vault", entries)
+    }
+
     package static func clean(_ home: Home, ids: Set<String>) async throws {
         let lock = try home.lock("installer")
         defer { lock.unlock() }
         let db = try Store(home)
         var entries = try read(db)
+        let vaultRoot = home.file("vault").resolvingSymlinksInPath().path
         for b in entries where ids.contains(b.id) && ["installed", "restored", "staged"].contains(b.state) {
             let location = try checkedPath(b, home)
-            guard Scanner.inspect(location)?.identity == (b.state == "installed" ? b.app : b.replacement).identity
-            else { throw Problem("Backup changed") }
-            try fm.removeItem(at: location)
+            let expected = b.state == "installed" ? b.app : b.replacement
+            if fm.fileExists(atPath: location.path) {
+                guard let actual = Scanner.inspect(location),
+                    App.sameFileIdentity(actual.identity, expected.identity),
+                    actual.bundle == expected.bundle
+                else { throw Problem("Backup changed") }
+                try fm.removeItem(at: location)
+            }
+            let container = location.deletingLastPathComponent()
+            if container.resolvingSymlinksInPath().deletingLastPathComponent().path == vaultRoot,
+                (try? fm.contentsOfDirectory(atPath: container.path).isEmpty) == true
+            {
+                try? fm.removeItem(at: container)
+            }
             entries.removeAll { $0.id == b.id }
             try db.put("vault", entries)
+        }
+        let activeIds = Set(entries.map(\.id))
+        if let children = try? fm.contentsOfDirectory(atPath: home.file("vault").path) {
+            for name in children where UUID(uuidString: name) != nil && !activeIds.contains(name) {
+                let dir = home.file("vault/" + name)
+                if dir.resolvingSymlinksInPath().deletingLastPathComponent().path == vaultRoot,
+                    (try? fm.contentsOfDirectory(atPath: dir.path).isEmpty) == true
+                {
+                    try? fm.removeItem(at: dir)
+                }
+            }
         }
     }
 }

@@ -170,8 +170,11 @@ package enum Radar {
         for a in apps {
             let policy = settings.policy(a.id)
             var cached = previous[a.id]
+            let sameIdentity =
+                (cached?.app.identity.isEmpty == true && a.identity.isEmpty)
+                || App.sameFileIdentity(cached?.app.identity ?? "", a.identity)
             if cached?.app.bundle != a.bundle || cached?.app.version != a.version || cached?.app.build != a.build
-                || cached?.app.identity != a.identity || cached?.app.owner != a.owner
+                || !sameIdentity || cached?.app.owner != a.owner
             {
                 cached = nil
             }

@@ -40,8 +40,15 @@ package enum Scanner {
         var a = App(
             name: name, bundle: bid, path: url.path, version: short.isEmpty ? build : short, build: build,
             team: team(url))
-        if let attr = try? fm.attributesOfItem(atPath: url.path) {
-            a.identity = "\(attr[.systemNumber] ?? "")/\(attr[.systemFileNumber] ?? "")"
+        if let attr = try? fm.attributesOfItem(atPath: url.path),
+            let ino = attr[.systemFileNumber]
+        {
+            let vol =
+                (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString)?
+                .uppercased()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefix = (vol?.isEmpty == false) ? vol! : "\(attr[.systemNumber] ?? "")"
+            a.identity = "\(prefix)/\(ino)"
         }
         if let xs = Bundle(url: url)?.executableArchitectures {
             a.arch = xs.map { $0.intValue == 0x100000c ? "arm64" : $0.intValue == 0x1000007 ? "x86_64" : "other" }

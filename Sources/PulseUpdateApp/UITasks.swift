@@ -345,6 +345,11 @@ struct TaskList: View {
     private var stagedVault: [Backup] { m.vault.filter { $0.state == "staged" } }
     private var historyVault: [Backup] { m.vault.filter { $0.state != "staged" } }
     private var totalBytes: Int64 { m.vault.reduce(0) { $0 + $1.bytes } }
+    private var staleStaged: [Backup] {
+        stagedVault.filter { b in
+            m.apps.first(where: { $0.id == b.app.path }).map { !b.matchesStaged($0) } == true
+        }
+    }
 
     private var expired: Set<String> {
         var used: Int64 = 0
@@ -378,12 +383,33 @@ struct TaskList: View {
             // Staged verified packages awaiting confirmation
             if !stagedVault.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 7) {
-                        Text(m.t("已核验 · 待安装", "Verified & ready to install"))
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundStyle(c.text)
-                        SemanticPill(
-                            text: "\(stagedVault.count)", foreground: c.verified, background: c.verifiedSoft)
+                    HStack {
+                        HStack(spacing: 7) {
+                            Text(m.t("已核验 · 待安装", "Verified & ready to install"))
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(c.text)
+                            SemanticPill(
+                                text: "\(stagedVault.count)", foreground: c.verified, background: c.verifiedSoft)
+                        }
+                        Spacer()
+                        if !staleStaged.isEmpty {
+                            PulseButton(
+                                ink: c,
+                                title: m.deletingBackups
+                                    ? m.t("清理中…", "Cleaning…")
+                                    : m.t(
+                                        "清理过期暂存包 (\(staleStaged.count))",
+                                        "Clean outdated (\(staleStaged.count))"
+                                    ),
+                                icon: "trash",
+                                kind: .danger,
+                                size: .small,
+                                disabled: m.installing || m.active != nil || m.deletingBackups,
+                                loading: m.deletingBackups
+                            ) {
+                                m.pendingDeleteBackups = staleStaged
+                            }
+                        }
                     }
                     ForEach(stagedVault) { b in backupCard(b) }
                 }

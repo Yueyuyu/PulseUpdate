@@ -355,3 +355,70 @@ private func fixture(_ u: URL, _ version: String) throws {
         try Verification.verifyCodeSignature(app, allowFinderDetritus: true)
     }
 }
+
+@Test func crossRebootDeviceShiftAndVaultClean() async throws {
+    #expect(App.sameFileIdentity("16777234/10075733", "16777231/10075733"))
+    #expect(App.sameFileIdentity("16777234/10075733", "3A8F1234-5678-9ABC-DEF0-123456789ABC/10075733"))
+    #expect(
+        App.sameFileIdentity(
+            "3A8F1234-5678-9ABC-DEF0-123456789ABC/10075733",
+            "3a8f1234-5678-9abc-def0-123456789abc/10075733"
+        )
+    )
+    #expect(
+        !App.sameFileIdentity(
+            "3A8F1234-5678-9ABC-DEF0-123456789ABC/10075733",
+            "99999999-5678-9ABC-DEF0-123456789ABC/10075733"
+        )
+    )
+    #expect(!App.sameFileIdentity("16777234/100", "16777231/999"))
+    #expect(!App.sameFileIdentity("", ""))
+
+    let h = try temp()
+    defer { try? FileManager.default.removeItem(at: h.root) }
+    let targetURL = h.file("Example.app")
+    let id = UUID().uuidString
+    let orphanId = UUID().uuidString
+    let stagedURL = h.file("vault/" + id + "/Example.app")
+    let orphanDir = h.file("vault/" + orphanId)
+    try FileManager.default.createDirectory(at: orphanDir, withIntermediateDirectories: true)
+    try fixture(targetURL, "1.0")
+    try fixture(stagedURL, "2.0")
+
+    var app = try #require(Scanner.inspect(targetURL))
+    var replacement = try #require(Scanner.inspect(stagedURL))
+    let appIno = try #require(app.identity.split(separator: "/").last)
+    let repIno = try #require(replacement.identity.split(separator: "/").last)
+    // Simulate pre-reboot dynamic st_dev stored in radar.sqlite before reboot shifted st_dev / migrated to volume UUID
+    app.identity = "16777234/\(appIno)"
+    replacement.identity = "16777234/\(repIno)"
+
+    let backup = Backup(id: id, app: app, replacement: replacement, when: Date(), bytes: 1024, state: "staged")
+    let db = try Store(h)
+    try db.put("vault", [backup])
+
+    let postRebootTarget = try #require(Scanner.inspect(targetURL))
+    let finding = Finding(app: postRebootTarget, status: .available, release: Release(version: "2.0"))
+    #expect(backup.matchesStaged(finding))
+    #expect(Exchange.state(backup, h) == "staged")
+
+    try await Installer.clean(h, ids: [id])
+    #expect(!FileManager.default.fileExists(atPath: stagedURL.path))
+    #expect(!FileManager.default.fileExists(atPath: stagedURL.deletingLastPathComponent().path))
+    #expect(!FileManager.default.fileExists(atPath: orphanDir.path))
+    #expect(try await Installer.backups(h).isEmpty)
+
+    // Genuine external bundle swap to a different inode must still be rejected by Installer.clean
+    let id2 = UUID().uuidString
+    let stagedURL2 = h.file("vault/" + id2 + "/Example.app")
+    try fixture(stagedURL2, "2.1")
+    var mismatchedRep = try #require(Scanner.inspect(stagedURL2))
+    mismatchedRep.identity = "16777234/999999999"
+    let tamperedBackup = Backup(
+        id: id2, app: app, replacement: mismatchedRep, when: Date(), bytes: 1024, state: "staged")
+    try db.put("vault", [tamperedBackup])
+    await #expect(throws: Problem.self) {
+        try await Installer.clean(h, ids: [id2])
+    }
+    #expect(FileManager.default.fileExists(atPath: stagedURL2.path))
+}

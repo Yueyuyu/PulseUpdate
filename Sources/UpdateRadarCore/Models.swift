@@ -116,6 +116,23 @@ package struct App: Codable, Identifiable, Sendable {
         sparkle = try c.decodeIfPresent(String.self, forKey: .sparkle) ?? ""
         packageName = try c.decodeIfPresent(String.self, forKey: .packageName) ?? ""
     }
+
+    package static func sameFileIdentity(_ lhs: String, _ rhs: String) -> Bool {
+        if lhs.isEmpty || rhs.isEmpty { return false }
+        if lhs == rhs { return true }
+        let aParts = lhs.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        let bParts = rhs.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard aParts.count == 2, bParts.count == 2 else { return false }
+        let volA = String(aParts[0])
+        let inoA = String(aParts[1])
+        let volB = String(bParts[0])
+        let inoB = String(bParts[1])
+        guard !inoA.isEmpty, inoA == inoB else { return false }
+        if volA.caseInsensitiveCompare(volB) == .orderedSame { return true }
+        let aIsLegacyDev = !volA.isEmpty && volA.allSatisfy(\.isNumber)
+        let bIsLegacyDev = !volB.isEmpty && volB.allSatisfy(\.isNumber)
+        return aIsLegacyDev || bIsLegacyDev
+    }
 }
 
 package struct Policy: Codable, Sendable, Equatable {
