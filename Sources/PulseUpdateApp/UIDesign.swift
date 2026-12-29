@@ -16,6 +16,39 @@ extension Color {
     }
 }
 
+enum ToastTone: Equatable {
+    case success
+    case info
+    case warning
+    case error
+
+    var symbolName: String {
+        switch self {
+        case .success: "checkmark.circle.fill"
+        case .info: "info.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .error: "xmark.circle.fill"
+        }
+    }
+
+    func tint(_ c: Ink) -> Color {
+        switch self {
+        case .success: c.verified
+        case .info: c.accent
+        case .warning: c.warning
+        case .error: c.danger
+        }
+    }
+
+    func border(_ c: Ink) -> Color {
+        switch self {
+        case .success, .info: c.hairline
+        case .warning: c.warning.opacity(c.dark ? 0.45 : 0.32)
+        case .error: c.danger.opacity(c.dark ? 0.48 : 0.34)
+        }
+    }
+}
+
 struct Ink {
     let dark: Bool
     func color(_ light: Int, _ night: Int, opacity: Double = 1) -> Color {

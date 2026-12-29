@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -266,13 +267,14 @@ import Testing
             "SOCKSEnable": 1,
             "SOCKSProxy": "127.0.0.1",
             "SOCKSPort": 7890,
-            "ExceptionsList": ["*.local", "127.0.0.1", "localhost"],
+            "ExceptionsList": ["*.local", "*zhihu.com", "127.*", "10.*", "192.168.*", "127.0.0.1", "localhost"],
         ]
     )
     #expect(systemEnv["http_proxy"] == "http://127.0.0.1:7890")
     #expect(systemEnv["https_proxy"] == "http://127.0.0.1:7890")
-    #expect(systemEnv["all_proxy"] == "socks5h://127.0.0.1:7890")
-    #expect(systemEnv["no_proxy"] == ".local,127.0.0.1,localhost")
+    #expect(systemEnv["all_proxy"] == nil)
+    #expect(systemEnv["ALL_PROXY"] == nil)
+    #expect(systemEnv["no_proxy"] == ".local,.zhihu.com,127.0.0.1,localhost")
 
     let socksOnly = Installer.proxyEnvironment(
         for: Settings(),
@@ -284,6 +286,42 @@ import Testing
     )
     #expect(socksOnly["all_proxy"] == "socks5h://127.0.0.1:1080")
     #expect(socksOnly["https_proxy"] == "socks5h://127.0.0.1:1080")
+
+    #expect(Installer.sanitizedCuaDriverVersion("0.87.0") == "0.87.0")
+    #expect(Installer.sanitizedCuaDriverVersion("cua-driver-rs-v0.87.0") == "0.87.0")
+    #expect(Installer.sanitizedCuaDriverVersion("v0.87.1-rc.1") == "0.87.1-rc.1")
+    #expect(Installer.sanitizedCuaDriverVersion("../../etc/passwd") == nil)
+
+    let sampleScript = Data("#!/usr/bin/env bash\necho ok\n".utf8)
+    let validSampleHash = SHA256.hash(data: sampleScript).map { String(format: "%02x", $0) }.joined()
+    try Installer.verifyCuaInstallerChecksum(
+        script: sampleScript,
+        manifest: "\(validSampleHash)  _install-rust.sh\n"
+    )
+    let realHash = Installer.parseSHA256Checksum(
+        for: "_install-rust.sh",
+        in: """
+        \(validSampleHash)  other.tar.gz
+        ca37a24099afa2f0e91e9aca4e434ed7d11f183cccb1828fe22e750183005440  _install-rust.sh
+        """
+    )
+    #expect(realHash == "ca37a24099afa2f0e91e9aca4e434ed7d11f183cccb1828fe22e750183005440")
+    var rejectedTampered = false
+    do {
+        try Installer.verifyCuaInstallerChecksum(
+            script: sampleScript,
+            manifest: "ca37a24099afa2f0e91e9aca4e434ed7d11f183cccb1828fe22e750183005440  _install-rust.sh"
+        )
+    } catch {
+        rejectedTampered = true
+    }
+    #expect(rejectedTampered)
+    #expect(
+        Installer.shouldFallbackCuaDriverToGitHub(
+            Problem("Could not check for updates: Could not reach cua.ai: io: Connection refused.")
+        )
+    )
+    #expect(!Installer.shouldFallbackCuaDriverToGitHub(CancellationError()))
 
     let unsignedApp = App(
         name: "FlClash", bundle: "com.follow.clash", path: "/Applications/FlClash.app",

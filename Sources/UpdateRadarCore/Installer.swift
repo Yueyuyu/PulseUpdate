@@ -1,5 +1,6 @@
 import AppKit
 import CFNetwork
+import CryptoKit
 import Foundation
 
 package struct Backup: Codable, Sendable, Identifiable {
@@ -1051,25 +1052,213 @@ package enum Installer {
                 let port = (dict["SOCKSPort"] as? NSNumber)?.intValue, port > 0
             {
                 let endpoint = "socks5h://\(host):\(port)"
-                vars["all_proxy"] = endpoint
-                vars["ALL_PROXY"] = endpoint
-                if vars["http_proxy"] == nil {
+                let hasHTTP = vars["http_proxy"] != nil
+                let hasHTTPS = vars["https_proxy"] != nil
+                if !hasHTTP && !hasHTTPS {
+                    vars["all_proxy"] = endpoint
+                    vars["ALL_PROXY"] = endpoint
+                }
+                if !hasHTTP {
                     vars["http_proxy"] = endpoint
                     vars["HTTP_PROXY"] = endpoint
                 }
-                if vars["https_proxy"] == nil {
+                if !hasHTTPS {
                     vars["https_proxy"] = endpoint
                     vars["HTTPS_PROXY"] = endpoint
                 }
             }
             if let exceptions = dict["ExceptionsList"] as? [String], !exceptions.isEmpty {
-                let cleaned = exceptions.map { $0.hasPrefix("*.") ? String($0.dropFirst()) : $0 }
-                    .joined(separator: ",")
-                vars["no_proxy"] = cleaned
-                vars["NO_PROXY"] = cleaned
+                let cleaned = normalizeNoProxyEntries(exceptions)
+                if !cleaned.isEmpty {
+                    vars["no_proxy"] = cleaned
+                    vars["NO_PROXY"] = cleaned
+                }
             }
             return vars
         }
+    }
+
+    package static func normalizeNoProxyEntries(_ exceptions: [String]) -> String {
+        var result = [String]()
+        var seen = Set<String>()
+        func appendUnique(_ item: String) {
+            let key = item.lowercased()
+            guard !item.isEmpty, seen.insert(key).inserted else { return }
+            result.append(item)
+        }
+        for raw in exceptions {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if trimmed == "*" {
+                appendUnique("*")
+                continue
+            }
+            if trimmed == "127.*" {
+                appendUnique("127.0.0.1")
+                continue
+            }
+            if trimmed.hasPrefix("*.") {
+                let suffix = String(trimmed.dropFirst())
+                if !suffix.contains("*"), suffix.count > 1 {
+                    appendUnique(suffix)
+                }
+                continue
+            }
+            if trimmed.hasPrefix("*") {
+                let rest = String(trimmed.dropFirst())
+                if !rest.isEmpty, !rest.contains("*") {
+                    appendUnique(rest.hasPrefix(".") ? rest : "." + rest)
+                }
+                continue
+            }
+            if trimmed.contains("*") {
+                continue
+            }
+            appendUnique(trimmed)
+        }
+        return result.joined(separator: ",")
+    }
+
+    package static func sanitizedCuaDriverVersion(_ raw: String?) -> String? {
+        guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return nil
+        }
+        if text.hasPrefix("cua-driver-rs-v") {
+            text.removeFirst("cua-driver-rs-v".count)
+        } else if text.hasPrefix("v") || text.hasPrefix("V") {
+            text.removeFirst()
+        }
+        guard text.capture(#"^([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z._-]+)?)$"#) != nil else {
+            return nil
+        }
+        return text
+    }
+
+    package static func parseSHA256Checksum(for filename: String, in manifest: String) -> String? {
+        for rawLine in manifest.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !line.hasPrefix("#") else { continue }
+            let parts = line.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count == 2 else { continue }
+            let hash = String(parts[0]).lowercased()
+            var name = parts[1].trimmingCharacters(in: .whitespaces)
+            if name.hasPrefix("*") {
+                name.removeFirst()
+            }
+            if name.hasPrefix("./") {
+                name.removeFirst(2)
+            }
+            if name == filename, hash.capture(#"^([0-9a-f]{64})$"#) != nil {
+                return hash
+            }
+        }
+        return nil
+    }
+
+    package static func verifyCuaInstallerChecksum(
+        script: Data, manifest: String, filename: String = "_install-rust.sh"
+    ) throws {
+        guard let expected = parseSHA256Checksum(for: filename, in: manifest) else {
+            throw Problem("SHA-256 mismatch")
+        }
+        let actual = SHA256.hash(data: script).map { String(format: "%02x", $0) }.joined()
+        guard actual == expected else {
+            throw Problem("SHA-256 mismatch")
+        }
+    }
+
+    package static func shouldFallbackCuaDriverToGitHub(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        let text = error.localizedDescription.lowercased()
+        let markers = [
+            "cua.ai",
+            "could not check for updates",
+            "could not reach",
+            "connection refused",
+            "connection reset",
+            "timed out",
+            "dns",
+            "tls",
+            "failed to download",
+        ]
+        return markers.contains { text.contains($0) }
+    }
+
+    private static func isTrustedCuaGitHubAssetURL(_ url: URL) -> Bool {
+        guard HTTP.permitted(url), let host = url.host?.lowercased() else { return false }
+        return host == "github.com" || host.hasSuffix(".githubusercontent.com")
+    }
+
+    private static func fetchCuaGitHubReleaseAsset(
+        _ urlString: String, settings: Settings, limit: Int
+    ) async throws -> Data {
+        guard let url = URL(string: urlString), isTrustedCuaGitHubAssetURL(url) else {
+            throw Problem("Unverified download origin blocked")
+        }
+        let guardDelegate = RedirectGuard(allowHTTPSRedirects: true) { next in
+            isTrustedCuaGitHubAssetURL(next)
+        }
+        let session = URLSession(
+            configuration: try HTTP.configuration(settings, download: true),
+            delegate: guardDelegate,
+            delegateQueue: nil
+        )
+        defer { session.invalidateAndCancel() }
+        let (bytes, response) = try await session.bytes(for: URLRequest(url: url))
+        guard let http = response as? HTTPURLResponse,
+            let finalURL = http.url,
+            isTrustedCuaGitHubAssetURL(finalURL)
+        else {
+            throw Problem("Unverified download origin blocked")
+        }
+        guard http.statusCode == 200 else {
+            throw Problem("HTTP \(http.statusCode)")
+        }
+        guard http.expectedContentLength <= Int64(limit) else {
+            throw Problem("Response too large")
+        }
+        var data = Data()
+        for try await b in bytes {
+            if data.count >= limit { throw Problem("Response too large") }
+            data.append(b)
+        }
+        return data
+    }
+
+    private static func installCuaDriverFromGitHubRelease(
+        version: String, env: [String: String], settings: Settings,
+        status: @escaping @Sendable (String) -> Void
+    ) async throws {
+        status("正在从官方 GitHub Release 核验并更新 cua-driver v\(version)…")
+        let base = "https://github.com/trycua/cua/releases/download/cua-driver-rs-v\(version)"
+        let sumsData = try await fetchCuaGitHubReleaseAsset(
+            base + "/SHA256SUMS", settings: settings, limit: 262_144)
+        guard let sumsText = String(data: sumsData, encoding: .utf8) else {
+            throw Problem("SHA-256 mismatch")
+        }
+        let scriptData = try await fetchCuaGitHubReleaseAsset(
+            base + "/_install-rust.sh", settings: settings, limit: 524_288)
+        try verifyCuaInstallerChecksum(script: scriptData, manifest: sumsText)
+
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("pulseupdate-cua-" + UUID().uuidString)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: tempDir) }
+        let scriptURL = tempDir.appendingPathComponent("_install-rust.sh")
+        try scriptData.write(to: scriptURL, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+        var fallbackEnv = env
+        fallbackEnv["CUA_DRIVER_RS_VERSION"] = version
+        fallbackEnv["CUA_DRIVER_NO_PERMISSIONS"] = "1"
+        fallbackEnv["CUA_DRIVER_NO_MODIFY_PATH"] = "1"
+        fallbackEnv["CUA_DRIVER_RS_NO_MODIFY_PATH"] = "1"
+        try await runSubprocess(
+            exe: "/bin/bash",
+            args: [scriptURL.path, "--no-permissions", "--no-modify-path"],
+            env: fallbackEnv,
+            summary: "cua-driver GitHub Release installer (v\(version))",
+            status: status
+        )
     }
 
     private static func subprocessEnv(autoUpdate: Bool, settings: Settings = Settings()) -> [String: String] {
@@ -1274,13 +1463,39 @@ package enum Installer {
                 }
             case "cua-driver":
                 guard let exe = findExecutable("cua-driver") else { throw Problem("cua-driver not found") }
-                try await runSubprocess(
-                    exe: exe, args: ["update", "--apply"], env: env, summary: "cua-driver update --apply",
-                    status: status)
+                var cuaEnv = env
+                cuaEnv["CUA_DRIVER_NO_PERMISSIONS"] = "1"
+                cuaEnv["CUA_DRIVER_NO_MODIFY_PATH"] = "1"
+                cuaEnv["CUA_DRIVER_RS_NO_MODIFY_PATH"] = "1"
+                let targetVersion = sanitizedCuaDriverVersion(f.release?.version)
+                var usedGitHubFallback = false
+                do {
+                    try await runSubprocess(
+                        exe: exe, args: ["update", "--apply"], env: cuaEnv,
+                        summary: "cua-driver update --apply", status: status)
+                } catch {
+                    guard let targetVersion, shouldFallbackCuaDriverToGitHub(error) else { throw error }
+                    usedGitHubFallback = true
+                    try await installCuaDriverFromGitHubRelease(
+                        version: targetVersion, env: cuaEnv, settings: settings, status: status)
+                }
+                if !usedGitHubFallback,
+                    let targetVersion,
+                    let currentAfter = Scanner.inspect(URL(fileURLWithPath: f.app.path))?.version,
+                    currentAfter.compared(to: f.app.version) != .orderedDescending,
+                    targetVersion.compared(to: f.app.version) == .orderedDescending
+                {
+                    try await installCuaDriverFromGitHubRelease(
+                        version: targetVersion, env: cuaEnv, settings: settings, status: status)
+                }
+                let updatedExe = findExecutable("cua-driver") ?? exe
                 try? await runSubprocess(
-                    exe: exe, args: ["skills", "update"], env: env, summary: "cua-driver skills update",
-                    status: status)
+                    exe: updatedExe, args: ["skills", "update"], env: cuaEnv,
+                    summary: "cua-driver skills update", status: status)
                 if let after = Scanner.inspect(URL(fileURLWithPath: f.app.path))?.version, !after.isEmpty {
+                    guard after.compared(to: f.app.version) == .orderedDescending else {
+                        throw Problem("更新后本机版本仍为 \(after)，未检测到新版本安装")
+                    }
                     installedVersion = after
                 }
             default:

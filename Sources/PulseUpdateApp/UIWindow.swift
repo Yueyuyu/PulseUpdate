@@ -92,13 +92,16 @@ struct Dashboard: View {
         .background(c.canvas)
         .overlay(alignment: .bottom) {
             if !m.toast.isEmpty {
+                let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
                 HStack(spacing: 10) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "checkmark.circle.fill")
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Image(systemName: m.toastTone.symbolName)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(c.verified)
+                            .foregroundStyle(m.toastTone.tint(c))
                         Text(m.toast)
                             .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
                     if !m.toastActionTitle.isEmpty {
                         Rectangle()
@@ -116,13 +119,15 @@ struct Dashboard: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(c.surfaceElevated, in: Capsule())
+                .background(c.surfaceElevated, in: shape)
                 .overlay(
-                    Capsule()
-                        .strokeBorder(c.hairline, lineWidth: 1)
+                    shape
+                        .strokeBorder(m.toastTone.border(c), lineWidth: 1)
                 )
                 .shadow(color: Color.black.opacity(c.dark ? 0.45 : 0.14), radius: 12, y: 4)
                 .foregroundStyle(c.text)
+                .frame(maxWidth: 680)
+                .padding(.horizontal, 48)
                 .padding(.bottom, 20)
                 .allowsHitTesting(!m.toastActionTitle.isEmpty)
                 .transition(.opacity.combined(with: .move(edge: .bottom)))

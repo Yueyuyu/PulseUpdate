@@ -39,6 +39,7 @@ enum Page: String, CaseIterable {
     @Published var scanTotal = 0
     @Published var checkingAppId: String?
     @Published var toast = ""
+    @Published var toastTone: ToastTone = .success
     @Published var toastActionTitle = ""
     private var toastAction: (() -> Void)?
     private var toastGeneration = 0
@@ -268,13 +269,17 @@ enum Page: String, CaseIterable {
         summary = ""
         inspectorTab = 0
     }
-    func message(_ text: String, actionTitle: String = "", action: (() -> Void)? = nil) {
+    func message(
+        _ text: String, tone: ToastTone? = nil, actionTitle: String = "", action: (() -> Void)? = nil
+    ) {
+        let resolvedTone = tone ?? Self.inferToastTone(text)
         toastGeneration += 1
         let gen = toastGeneration
         toast = text
+        toastTone = resolvedTone
         toastActionTitle = actionTitle
         toastAction = action
-        let duration: Double = action == nil ? 4 : 7.0
+        let duration: Double = action != nil ? 7.0 : (resolvedTone == .error ? 6.0 : 4.0)
         Task {
             try? await Task.sleep(for: .seconds(duration))
             if toastGeneration == gen {
@@ -283,6 +288,33 @@ enum Page: String, CaseIterable {
                 toastAction = nil
             }
         }
+    }
+    static func inferToastTone(_ text: String) -> ToastTone {
+        let lower = text.lowercased()
+        let errorTokens = [
+            "失败", "无法", "损坏", "已阻断", "拒绝安装", " update failed", "unable to", "unavailable",
+            "blocked:", "rejected", "connection refused",
+        ]
+        if errorTokens.contains(where: { lower.contains($0) }) {
+            return .error
+        }
+        let warningTokens = [
+            "未确认", "另核对", "请输入有效", "请先从备份", "已取消", "已暂停", "已停止",
+            "unconfirmed", "also check", "enter a valid", "use owner/repo", "paused", "cancelled",
+            "check stopped",
+        ]
+        if warningTokens.contains(where: { lower.contains($0) }) {
+            return .warning
+        }
+        let infoTokens = [
+            "正在", "请稍候", "请稍后", "已将「", "已开始依次更新",
+            "installing ", "waiting for ", "queued ", "started updating ", "launching ",
+            "stopping download", "already checking",
+        ]
+        if infoTokens.contains(where: { lower.contains($0) }) {
+            return .info
+        }
+        return .success
     }
     func triggerToastAction() {
         let action = toastAction
@@ -403,6 +435,12 @@ enum Page: String, CaseIterable {
             return t(
                 "Homebrew 下载资源失败，多为代理节点波动或上游暂不可达，请检查代理后重试。",
                 "Homebrew download failed. Check proxy connectivity and retry."
+            )
+        }
+        if raw.contains("Could not reach cua.ai") || raw.contains("io: Connection refused") {
+            return t(
+                "连接上游更新源被拒绝（\(raw)），请检查当前代理节点状态后重试。",
+                "Upstream update connection refused (\(raw)). Check your proxy and retry."
             )
         }
         return raw

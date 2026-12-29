@@ -219,7 +219,10 @@ extension Desk {
                 } else {
                     let detail = describe(error)
                     outcomes[f.id] = detail
-                    message(t("\(f.app.name) 更新失败：\(detail)", "\(f.app.name) update failed: \(detail)"))
+                    message(
+                        t("\(f.app.name) 更新失败：\(detail)", "\(f.app.name) update failed: \(detail)"),
+                        tone: .error
+                    )
                 }
             }
         }
@@ -325,7 +328,9 @@ extension Desk {
                 message(
                     ok
                         ? t("进程在运行，请确认功能正常", "Process is alive. Verify functionality.")
-                        : t("未确认启动，请检查恢复选项", "Launch unconfirmed. Review recovery."))
+                        : t("未确认启动，请检查恢复选项", "Launch unconfirmed. Review recovery."),
+                    tone: ok ? .success : .warning
+                )
                 try await Radar.saveNote(home, b.app, ok ? "Process alive after 6s" : "Launch unconfirmed")
             } catch { fail(error) }
         }

@@ -302,6 +302,20 @@ extension WindowController {
                 at: dir.appendingPathComponent("AppIconSizes.png")
             )
 
+            guard Desk.inferToastTone("CuaDriver 更新失败：Could not reach cua.ai") == .error,
+                Desk.inferToastTone("CuaDriver update failed: Connection refused") == .error,
+                Desk.inferToastTone("未确认启动，请检查恢复选项") == .warning,
+                Desk.inferToastTone("正在安装「CuaDriver」，请稍候…") == .info,
+                Desk.inferToastTone("CuaDriver 已本地更新完成") == .success
+            else { throw Problem("Toast tone inference mismatch") }
+            m.config.appearance = "light"
+            m.go(.overview)
+            m.toastTone = .error
+            m.toast =
+                "CuaDriver 更新失败：连接上游更新源被拒绝（Could not check for updates: Could not reach cua.ai: io: Connection refused. Check your network, DNS, proxy or TLS settings and try again.），请检查当前代理节点状态后重试。"
+            try await shot("ErrorToast", 1080, 740)
+            m.toast = ""
+
             window.performClose(nil)
             guard !window.isVisible else { throw Problem("Close failed") }
             let menu = NSMenu()
